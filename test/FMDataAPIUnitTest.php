@@ -201,6 +201,12 @@ class FMDataAPIUnitTest extends TestCase
             {
                 return $this->key;
             }
+
+            /** Use the same store as $other, as PHP processes share one APCu cache. */
+            public function shareStoreWith(self $other): void
+            {
+                $this->store = &$other->store;
+            }
         };
     }
 
@@ -230,12 +236,30 @@ class FMDataAPIUnitTest extends TestCase
 
     public function test_SessionCachePoolKeepsTokensPerSlot()
     {
-        $cache = $this->makeMemorySessionCache(840, 8);
-        $cache->setKey('fm_token_abc');
-        $this->assertTrue($cache->set('token1'), 'Storing a token must succeed.');
-        $this->assertEquals('token1', $cache->get(), 'The stored token must be returned for the same slot.');
-        $this->assertTrue($cache->delete(), 'Deleting a stored token must succeed.');
-        $this->assertNull($cache->get(), 'A deleted token must not be returned.');
+        // Three caches on one store, standing in for PHP processes: $mine and $sameSlot
+        // in this process's slot, $otherSlot in the next one.
+        $mine = $this->makeMemorySessionCache(840, 8);
+        $sameSlot = $this->makeMemorySessionCache(840, 8);
+        $otherSlot = $this->makeMemorySessionCache(840, 8);
+        $sameSlot->shareStoreWith($mine);
+        $otherSlot->shareStoreWith($mine);
+        (new \ReflectionProperty(SessionCache\AbstractSessionCache::class, 'slot'))
+            ->setValue($otherSlot, (getmypid() + 1) % 8);
+        foreach ([$mine, $sameSlot, $otherSlot] as $cache) {
+            $cache->setKey('fm_token_abc');
+        }
+        $this->assertNotEquals($mine->currentKey(), $otherSlot->currentKey(),
+            'Different slots must use different keys.');
+
+        $this->assertTrue($mine->set('token1'), 'Storing a token must succeed.');
+        $this->assertTrue($otherSlot->set('token2'), 'Storing a token must succeed.');
+        $this->assertEquals('token1', $sameSlot->get(), 'Processes in the same slot must share its token.');
+        $this->assertEquals('token1', $mine->get(), 'Each slot must return its own token.');
+        $this->assertEquals('token2', $otherSlot->get(), 'Each slot must return its own token.');
+
+        $this->assertTrue($mine->delete(), 'Deleting a stored token must succeed.');
+        $this->assertNull($mine->get(), 'A deleted token must not be returned.');
+        $this->assertEquals('token2', $otherSlot->get(), 'Deleting one slot\'s token must leave other slots intact.');
     }
 
     public function test_SessionCacheRejectsInvalidPoolSize()
