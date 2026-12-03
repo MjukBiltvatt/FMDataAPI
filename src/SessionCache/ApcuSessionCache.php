@@ -38,8 +38,8 @@ class ApcuSessionCache extends AbstractSessionCache
 {
     /**
      * ApcuSessionCache constructor.
-     * @param int $poolSize Maximum number of Data API sessions to keep. Defaults to 8.
-     *                      Use 1 for a single shared session.
+     * @param int $poolSize Number of cache slots, each holding one shared Data API
+     *                      session. Defaults to 8. Use 1 for a single shared session.
      *                      See {@see AbstractSessionCache::__construct()}.
      * @throws RuntimeException If APCu is not available.
      * @throws \InvalidArgumentException If $poolSize is less than 1.
