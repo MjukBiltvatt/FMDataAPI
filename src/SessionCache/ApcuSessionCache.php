@@ -27,6 +27,9 @@ use RuntimeException;
  * re-authentication against the FileMaker Server. This is considered an
  * acceptable trade-off given the constraints of the current implementation.
  *
+ * Sessions are kept in a pool so that requests from different PHP processes can
+ * work in FileMaker in parallel. See {@see AbstractSessionCache} for details.
+ *
  * @package INTERMediator\FileMakerServer\RESTAPI\SessionCache
  * @link https://github.com/msyk/FMDataAPI GitHub Repository
  * @version 38
@@ -35,11 +38,15 @@ class ApcuSessionCache extends AbstractSessionCache
 {
     /**
      * ApcuSessionCache constructor.
+     * @param int $poolSize Number of cache slots, each holding one shared Data API
+     *                      session. Defaults to 8. Use 1 for a single shared session.
+     *                      See {@see AbstractSessionCache::__construct()}.
      * @throws RuntimeException If APCu is not available.
+     * @throws \InvalidArgumentException If $poolSize is less than 1.
      */
-    public function __construct()
+    public function __construct(int $poolSize = 8)
     {
-        parent::__construct();
+        parent::__construct(poolSize: $poolSize);
         if (!function_exists('apcu_enabled') || !apcu_enabled()) {
             throw new RuntimeException("APCu is required to use ApcuSessionCache.");
         }

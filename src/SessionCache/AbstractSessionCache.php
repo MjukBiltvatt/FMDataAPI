@@ -4,12 +4,28 @@ declare(strict_types=1);
 
 namespace INTERMediator\FileMakerServer\RESTAPI\SessionCache;
 
+use InvalidArgumentException;
+
 /**
  * Base class for session cache implementations.
  *
  * Provides the cache key and TTL to concrete implementations, both of which
  * are managed internally by the library. The cache key and TTL will not change
  * during a single PHP request.
+ *
+ * FileMaker Server handles the calls of one Data API session one at a time. If
+ * every PHP process shared a single cached token, only one request at a time
+ * could work in FileMaker, however many PHP processes are running. To avoid
+ * that, the cache keeps a pool of slots, each holding one shared session: each
+ * PHP process uses the slot given by its process ID modulo the pool size, so
+ * requests in different slots can work in FileMaker in parallel, and processes
+ * that share a slot take turns on its session. A pool size of 1 gives a single
+ * shared session.
+ *
+ * The pool size is not a hard limit on Data API sessions. The cache is not
+ * locked, so processes that find a slot empty at the same moment each log in.
+ * The last token stored becomes the slot's session, and the others are logged
+ * out when their requests end.
  *
  * As this cache stores FileMaker Data API session tokens, which are sensitive
  * credentials granting full API access on behalf of the authenticated user,
@@ -31,7 +47,8 @@ abstract class AbstractSessionCache implements SessionCacheInterface
      * The cache key for the current session.
      *
      * Always set by the library via {@see SessionCacheInterface::setKey()} before any cache
-     * operation is performed. Will not change during a single PHP request.
+     * operation is performed. Includes the pool slot when the pool size is greater than 1.
+     * Will not change during a single PHP request.
      * Implementing classes should use this property directly in their
      * {@see SessionCacheInterface::get()}, {@see SessionCacheInterface::set()},
      * and {@see SessionCacheInterface::delete()} implementations.
@@ -50,20 +67,42 @@ abstract class AbstractSessionCache implements SessionCacheInterface
     protected int $ttl;
 
     /**
+     * The pool slot used by this PHP process, or null for a single shared session.
+     */
+    private int|null $slot = null;
+
+    /**
      * @param int $defaultTtl Default time-to-live in seconds for cached session tokens.
      *                        Defaults to 840 seconds (14 minutes), reflecting the
      *                        default FileMaker Data API session timeout. Adjust this
      *                        value if your FileMaker Server is configured with a
      *                        different session timeout.
+     * @param int $poolSize Number of cache slots, each holding one shared Data API
+     *                      session, and so about how many requests can work in
+     *                      FileMaker at the same time. Not a hard limit: processes
+     *                      that find a slot empty at the same moment each log in,
+     *                      briefly creating extra sessions. Defaults to 8. Use 1
+     *                      for a single shared session. Keep it modest: FileMaker
+     *                      runs heavy operations on the same data largely one at a
+     *                      time anyway, and every parallel request also competes
+     *                      with other FileMaker users.
+     * @throws InvalidArgumentException If $poolSize is less than 1.
      */
-    public function __construct(int $defaultTtl = 840)
+    public function __construct(int $defaultTtl = 840, int $poolSize = 8)
     {
+        if ($poolSize < 1) {
+            throw new InvalidArgumentException("The session pool size must be at least 1.");
+        }
         $this->ttl = $defaultTtl;
+        if ($poolSize > 1) {
+            $pid = getmypid();
+            $this->slot = $pid === false ? random_int(0, $poolSize - 1) : $pid % $poolSize;
+        }
     }
 
     final public function setKey(string $key): void
     {
-        $this->key = $key;
+        $this->key = $this->slot === null ? $key : "{$key}_$this->slot";
     }
 
     final public function setTtl(int $ttl): void
