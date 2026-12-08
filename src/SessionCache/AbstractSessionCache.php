@@ -22,10 +22,14 @@ use InvalidArgumentException;
  * that share a slot take turns on its session. A pool size of 1 gives a single
  * shared session.
  *
- * The pool size is not a hard limit on Data API sessions. The cache is not
- * locked, so processes that find a slot empty at the same moment each log in.
- * The last token stored becomes the slot's session, and the others are logged
- * out when their requests end.
+ * The pool size is not a hard limit on Data API sessions. Without a lock,
+ * processes that find a slot empty at the same moment each log in. The last
+ * token stored becomes the slot's session, and the others are logged out when
+ * their requests end. A cache that also implements {@see LoginLockInterface},
+ * as {@see ApcuSessionCache} does by default, lets one process per slot log in
+ * while the others wait briefly for its token, so a burst of requests on a cold
+ * cache creates about one session per slot. Extra sessions can then still
+ * appear, for example when a login takes longer than the lock lasts.
  *
  * As this cache stores FileMaker Data API session tokens, which are sensitive
  * credentials granting full API access on behalf of the authenticated user,
@@ -79,7 +83,8 @@ abstract class AbstractSessionCache implements SessionCacheInterface
      *                        different session timeout.
      * @param int $poolSize Number of cache slots, each holding one shared Data API
      *                      session, and so about how many requests can work in
-     *                      FileMaker at the same time. Not a hard limit: processes
+     *                      FileMaker at the same time. Not a hard limit: unless the
+     *                      cache takes a login lock ({@see LoginLockInterface}), processes
      *                      that find a slot empty at the same moment each log in,
      *                      briefly creating extra sessions. Defaults to 8. Use 1
      *                      for a single shared session. Keep it modest: FileMaker
