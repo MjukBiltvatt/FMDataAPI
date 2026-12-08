@@ -793,8 +793,12 @@ class CommunicationProvider
         }
 
         // Token rejected by the server. Clear the cache before re-login so racing workers
-        // don't re-adopt the dead token; preserve the in-process scope across the re-login.
-        if ($this->sessionCache !== null) {
+        // don't re-adopt the dead token, but only if it still holds the token that was
+        // rejected: another worker may already have stored a fresh one, which login() then
+        // adopts instead of logging in again. The check and the delete are not atomic, so a
+        // token stored in between can still be lost, at the cost of one extra login.
+        // Preserve the in-process scope across the re-login.
+        if ($this->sessionCache !== null && $this->sessionCache->get() === $this->accessToken) {
             $this->sessionCache->delete();
         }
         $resumeScope = $this->keepAuth;
