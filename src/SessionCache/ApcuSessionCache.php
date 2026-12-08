@@ -140,19 +140,29 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
     /**
      * Releases the login lock if this process still holds it.
      *
-     * Leaves the lock alone if it expired and another process has taken it since.
+     * Leaves the lock alone if it expired and another process has taken it since, and also
+     * if it is about to expire: APCu cannot check the owner and delete in one step, so the
+     * lock is deleted only while it cannot expire, and be taken by another process, between
+     * the check and the delete. A lock left alone expires within a second or so.
      */
     public function releaseLoginLock(): void
     {
         if ($this->loginLockOwner === null) {
             return;
         }
+        $owner = $this->loginLockOwner;
+        $this->loginLockOwner = null;
+        // APCu expires an entry once time() passes its creation time plus its TTL, so this
+        // leaves at least a second before the lock can expire.
+        $info = apcu_key_info($this->loginLockKey());
+        if (!is_array($info) || $info['creation_time'] + $info['ttl'] - time() < 1) {
+            return;
+        }
         $success = false;
         $value = apcu_fetch($this->loginLockKey(), $success);
-        if ($success && $value === $this->loginLockOwner) {
+        if ($success && $value === $owner) {
             apcu_delete($this->loginLockKey());
         }
-        $this->loginLockOwner = null;
     }
 
     private function loginLockKey(): string

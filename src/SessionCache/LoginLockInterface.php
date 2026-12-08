@@ -43,7 +43,8 @@ interface LoginLockInterface
     /**
      * Releases the login lock taken by {@see acquireLoginLock()}.
      *
-     * Must not release a lock that expired and was then taken by another process.
+     * Must not release a lock that expired and was then taken by another process. If the
+     * cache cannot rule that out, it may leave the lock to expire by itself instead.
      * Called by the library only after storing the new token, or after the login failed.
      */
     public function releaseLoginLock(): void;
