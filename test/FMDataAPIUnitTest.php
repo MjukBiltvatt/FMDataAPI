@@ -275,4 +275,80 @@ class FMDataAPIUnitTest extends TestCase
         $this->assertMatchesRegularExpression('/^fm_token_[0-9a-f]{64}_' . (getmypid() % 8) . '$/',
             $cache->currentKey(), 'The library must set a key that includes the slot of this PHP process.');
     }
+
+    /**
+     * A provider that answers each Data API call with the next of $responses, in order,
+     * and records the method, path parameters and token of every call.
+     * @param SessionCache\SessionCacheInterface $cache The session cache for the provider.
+     * @param array<array{int, string}> $responses Pairs of FileMaker error code and token; the
+     *                                            token is returned by a login and ignored otherwise.
+     */
+    private function makeScriptedProvider(SessionCache\SessionCacheInterface $cache, array $responses)
+    {
+        return new class($cache, $responses) extends Supporting\CommunicationProvider {
+            /** @var list<array{method: string, params: array, token: ?string}> */
+            public array $calls = [];
+
+            /** @param array<array{int, string}> $responses */
+            public function __construct(SessionCache\SessionCacheInterface $cache, private array $responses)
+            {
+                parent::__construct("TestDB", "web", "password", "localhost", "443", "https", null, $cache);
+            }
+
+            protected function callRestAPIWithoutRetry(array             $params,
+                                                       bool              $isAddToken,
+                                                       string            $method = 'GET',
+                                                       string|array|null $request = null,
+                                                       array|null        $addHeader = null,
+                                                       bool              $isSystem = false,
+                                                       string|null|false $directPath = null): void
+            {
+                $this->calls[] = ['method' => $method, 'params' => $params,
+                    'token' => $isAddToken ? $this->accessToken : null];
+                [$code, $token] = array_shift($this->responses)
+                    ?? throw new Exception("No scripted response left for $method.");
+                $this->curlInfo = ['http_code' => $code === 0 ? 200 : 401];
+                $this->responseBody = json_decode(json_encode([
+                    'response' => $code === 0 ? ['token' => $token] : new \stdClass(),
+                    'messages' => [['code' => (string)$code, 'message' => $code === 0 ? 'OK' : 'Error']],
+                ]));
+                if ($code !== 0) {
+                    throw new Exception("FileMaker Data API / Error Code: $code", $code);
+                }
+            }
+        };
+    }
+
+    public function test_TokenRejectionKeepsNewerCachedToken()
+    {
+        // This process holds 'stale'; another worker has since stored 'fresh' in the cache.
+        $cache = $this->makeMemorySessionCache(840, 1);
+        $provider = $this->makeScriptedProvider($cache, [[952, ''], [0, '']]);
+        $cache->set('fresh');
+        $provider->accessToken = 'stale';
+
+        $provider->callRestAPI(['layouts' => null], true);
+
+        $this->assertEquals('fresh', $cache->get(),
+            'A rejected token must not clear a different token another worker stored in the cache.');
+        $this->assertEquals([['GET', 'stale'], ['GET', 'fresh']],
+            array_map(fn($call) => [$call['method'], $call['token']], $provider->calls),
+            'The request must be retried with the cached token, without logging in again.');
+    }
+
+    public function test_TokenRejectionClearsSameCachedToken()
+    {
+        $cache = $this->makeMemorySessionCache(840, 1);
+        $provider = $this->makeScriptedProvider($cache, [[952, ''], [0, 'new'], [0, '']]);
+        $cache->set('stale');
+        $provider->accessToken = 'stale';
+
+        $provider->callRestAPI(['layouts' => null], true);
+
+        $this->assertEquals('new', $cache->get(), 'A rejected token in the cache must be replaced by a new login.');
+        $this->assertEquals([['GET', 'stale'], ['POST', null], ['GET', 'new']],
+            array_map(fn($call) => [$call['method'], $call['token']], $provider->calls),
+            'The request must be retried after logging in again.');
+        $this->assertEquals(['sessions' => null], $provider->calls[1]['params'], 'The second call must be a login.');
+    }
 }
