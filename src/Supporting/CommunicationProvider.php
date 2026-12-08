@@ -5,6 +5,7 @@ namespace INTERMediator\FileMakerServer\RESTAPI\Supporting;
 use DateTime;
 use Exception;
 use CurlHandle;
+use INTERMediator\FileMakerServer\RESTAPI\SessionCache\LoginLockInterface;
 use INTERMediator\FileMakerServer\RESTAPI\SessionCache\SessionCacheInterface;
 
 /**
@@ -239,6 +240,28 @@ class CommunicationProvider
     public SessionCacheInterface|null $sessionCache = null;
 
     /**
+     * Seconds to wait at most for another process that holds the login lock to store its token.
+     * After that, this process logs in without the lock. Longer than the lock itself lasts (3 to
+     * 4 seconds in ApcuSessionCache) plus one login, so that if the holder dies, one waiting
+     * process takes over the expired lock and logs in while the others wait for its token. Waiting costs little, as the holder's login takes about as
+     * long as this process's own would.
+     * @ignore
+     */
+    protected float $loginLockWait = 6.0;
+
+    /**
+     * Microseconds between checks of the cache while another process holds the login lock.
+     * @ignore
+     */
+    protected int $loginLockPollInterval = 50_000;
+
+    /**
+     * Whether this process holds the login lock of the session cache.
+     * @ignore
+     */
+    private bool $holdsLoginLock = false;
+
+    /**
      * CommunicationProvider constructor.
      * @param string $solution
      * @param string $user
@@ -295,6 +318,8 @@ class CommunicationProvider
      * With a session cache, the cached session token is reused if available,
      * avoiding a new login against the FileMaker Server. If no cached token is
      * found, a new session is created and stored in the cache for future reuse.
+     * If the cache has a login lock ({@see LoginLockInterface}) and another process
+     * is logging in for the same cache key, this waits briefly for its token instead.
      *
      * @throws Exception In case of any error, an exception arises.
      */
@@ -587,7 +612,7 @@ class CommunicationProvider
         }
 
         if ($this->sessionCache !== null) {
-            $cached = $this->sessionCache->get();
+            $cached = $this->cachedTokenOrLoginLock($this->sessionCache);
             if ($cached !== null) {
                 $this->accessToken = $cached;
                 if ($this->resumeScopeAfterReauth) {
@@ -631,8 +656,61 @@ class CommunicationProvider
         } catch (Exception $e) {
             $this->accessToken = null;
             throw $e;
+        } finally {
+            $this->releaseLoginLock();
         }
         return false;
+    }
+
+    /**
+     * Returns the cached session token. If there is none and the cache has a login lock, waits
+     * while another process holds the lock, for the token that process stores.
+     *
+     * Returns null when this process must log in: it then holds the login lock, unless the
+     * cache has no lock or the wait timed out, and logs in without it.
+     * @param SessionCacheInterface $cache
+     * @return string|null
+     * @ignore
+     */
+    private function cachedTokenOrLoginLock(SessionCacheInterface $cache): string|null
+    {
+        $cached = $cache->get();
+        if ($cached !== null || !$cache instanceof LoginLockInterface) {
+            return $cached;
+        }
+        $deadline = microtime(true) + $this->loginLockWait;
+        while (!$cache->acquireLoginLock()) {
+            if (microtime(true) >= $deadline) {
+                return null; // Log in without the lock rather than wait any longer.
+            }
+            usleep($this->loginLockPollInterval);
+            $cached = $cache->get();
+            if ($cached !== null) {
+                return $cached;
+            }
+        }
+        $this->holdsLoginLock = true;
+        // Another process may have stored its token and released the lock since the cache was read.
+        $cached = $cache->get();
+        if ($cached !== null) {
+            $this->releaseLoginLock();
+        }
+        return $cached;
+    }
+
+    /**
+     * Releases the login lock of the session cache, if this process holds it.
+     * @ignore
+     */
+    private function releaseLoginLock(): void
+    {
+        if (!$this->holdsLoginLock) {
+            return;
+        }
+        $this->holdsLoginLock = false;
+        if ($this->sessionCache instanceof LoginLockInterface) {
+            $this->sessionCache->releaseLoginLock();
+        }
     }
 
     /**
