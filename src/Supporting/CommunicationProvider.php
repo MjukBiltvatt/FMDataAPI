@@ -5,6 +5,7 @@ namespace INTERMediator\FileMakerServer\RESTAPI\Supporting;
 use DateTime;
 use Exception;
 use CurlHandle;
+use Throwable;
 use INTERMediator\FileMakerServer\RESTAPI\SessionCache\LoginLockInterface;
 use INTERMediator\FileMakerServer\RESTAPI\SessionCache\SessionCacheInterface;
 
@@ -691,7 +692,12 @@ class CommunicationProvider
         }
         $this->holdsLoginLock = true;
         // Another process may have stored its token and released the lock since the cache was read.
-        $cached = $cache->get();
+        try {
+            $cached = $cache->get();
+        } catch (Throwable $e) {
+            $this->releaseLoginLock();
+            throw $e;
+        }
         if ($cached !== null) {
             $this->releaseLoginLock();
         }

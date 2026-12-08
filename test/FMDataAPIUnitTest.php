@@ -497,6 +497,24 @@ class FMDataAPIUnitTest extends TestCase
         $this->assertTrue($cache->loginLockHeld(), 'The lock of the other process must be left alone.');
     }
 
+    public function test_LoginReleasesLockWhenCacheReadFails()
+    {
+        $cache = $this->makeMemorySessionCache(840, 1);
+        $provider = $this->makeScriptedProvider($cache, []);
+        // The first read finds the cache empty; the read after taking the lock fails.
+        $cache->before['get#2'] = fn() => throw new \RuntimeException('Cache unavailable');
+
+        try {
+            $provider->login();
+            $this->fail('A failed cache read must throw an exception.');
+        } catch (\RuntimeException $e) {
+            $this->assertEquals('Cache unavailable', $e->getMessage(), 'The cache error must be thrown.');
+        }
+
+        $this->assertFalse($cache->loginLockHeld(), 'The login lock must be released when the cache read fails.');
+        $this->assertEquals([], $provider->calls, 'There must be no login after a failed cache read.');
+    }
+
     public function test_LoginReleasesLockWhenLoginFails()
     {
         $cache = $this->makeMemorySessionCache(840, 1);
