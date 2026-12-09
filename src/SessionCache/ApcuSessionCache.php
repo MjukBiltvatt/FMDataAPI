@@ -29,7 +29,8 @@ use RuntimeException;
  * log in while the others in the slot wait for the token it stores, so a burst of
  * requests on a cold cache creates one session per slot. See {@see LoginLockInterface}.
  * The lock expires after a few seconds, and can be turned off with the $loginLock
- * constructor parameter. Other cache operations are not atomic, so
+ * constructor parameter. It is never deleted, only left to expire, so if the login
+ * fails, the waiting processes take over once it expires. Other cache operations are not atomic, so
  * concurrent requests sharing the same cache key may occasionally still result in
  * redundant re-authentication against the FileMaker Server, for example when a
  * login takes longer than the lock lasts. This is considered an acceptable
@@ -51,11 +52,6 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
      * Whether to take the login lock.
      */
     private bool $loginLock;
-
-    /**
-     * Value stored in the login lock while this process holds it, so that it releases only its own lock.
-     */
-    private string|null $loginLockOwner = null;
 
     /**
      * ApcuSessionCache constructor.
@@ -130,40 +126,25 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
         if (!$this->loginLock) {
             return true;
         }
-        $owner = bin2hex(random_bytes(8));
-        if (apcu_add($this->loginLockKey(), $owner, self::LOGIN_LOCK_TTL)) {
-            $this->loginLockOwner = $owner;
+        if (apcu_add($this->loginLockKey(), true, self::LOGIN_LOCK_TTL)) {
             return true;
         }
         return !apcu_exists($this->loginLockKey());
     }
 
     /**
-     * Releases the login lock if this process still holds it.
+     * Leaves the login lock to expire by itself, as {@see LoginLockInterface::releaseLoginLock()}
+     * permits.
      *
-     * Leaves the lock alone if it expired and another process has taken it since, and also
-     * if it is about to expire: APCu cannot check the owner and delete in one step, so the
-     * lock is deleted only while it cannot expire, and be taken by another process, between
-     * the check and the delete. A lock left alone expires within a second or so.
+     * APCu cannot check that this process still holds the lock and delete it in one step. If
+     * the process paused between the two, the lock could expire and be taken by another
+     * process, whose lock it would then delete. After a successful login, the waiting processes
+     * use the stored token and do not need the lock. After a failed login, they take the lock
+     * once it expires, 3 to 4 seconds after it was taken.
      */
     public function releaseLoginLock(): void
     {
-        if ($this->loginLockOwner === null) {
-            return;
-        }
-        $owner = $this->loginLockOwner;
-        $this->loginLockOwner = null;
-        // APCu expires an entry once time() passes its creation time plus its TTL, so this
-        // leaves at least a second before the lock can expire.
-        $info = apcu_key_info($this->loginLockKey());
-        if (!is_array($info) || $info['creation_time'] + $info['ttl'] - time() < 1) {
-            return;
-        }
-        $success = false;
-        $value = apcu_fetch($this->loginLockKey(), $success);
-        if ($success && $value === $owner) {
-            apcu_delete($this->loginLockKey());
-        }
+        // Nothing to do: the lock expires by itself.
     }
 
     private function loginLockKey(): string
