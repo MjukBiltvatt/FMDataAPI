@@ -24,6 +24,16 @@ use InvalidArgumentException;
  * share a slot take turns on its session. A pool size of 1 gives a single
  * shared session.
  *
+ * The pool spreads requests only across PHP processes, because each cache
+ * object takes its slot from the process ID when it is constructed, and a
+ * process forked after that keeps the object's slot. Requests handled in
+ * threads of one process share a slot: a server that runs every request in
+ * one process, such as FrankenPHP, gains nothing from the pool, and Apache's
+ * worker or event MPM with thread-safe PHP gains only across its child
+ * processes. Servers whose processes each handle one request at a time, such
+ * as PHP-FPM, Apache's prefork MPM with mod_php, or PHP's built-in server with
+ * PHP_CLI_SERVER_WORKERS, gain the most.
+ *
  * The pool size is not a hard limit on Data API sessions. The cache is not
  * locked, so processes that find a slot empty at the same moment each log in.
  * The last token stored becomes the slot's session, and the others are logged
@@ -84,10 +94,12 @@ abstract class AbstractSessionCache implements SessionCacheInterface
      *                      work in FileMaker at the same time. Not a hard limit: processes
      *                      that find a slot empty at the same moment each log in,
      *                      briefly creating extra sessions. Defaults to 8. Use 1
-     *                      for a single shared session. Keep it modest: parallel
-     *                      sessions share the server's capacity, so each added
-     *                      session speeds up slow operations less, and every
-     *                      parallel request also competes with other FileMaker users.
+     *                      for a single shared session. The pool spreads requests
+     *                      only across PHP processes; see the class description.
+     *                      Keep it modest: parallel sessions share the server's
+     *                      capacity, so each added session speeds up slow
+     *                      operations less, and every parallel request also
+     *                      competes with other FileMaker users.
      * @throws InvalidArgumentException If $poolSize is less than 1.
      */
     public function __construct(int $defaultTtl = 840, int $poolSize = 8)
