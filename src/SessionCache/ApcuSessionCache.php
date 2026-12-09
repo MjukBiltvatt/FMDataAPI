@@ -22,7 +22,8 @@ use RuntimeException;
  * restricted.
  *
  * Sessions are kept in a pool so that requests from different PHP processes can
- * work in FileMaker in parallel. See {@see AbstractSessionCache} for details.
+ * run their database work in FileMaker in parallel. See {@see AbstractSessionCache}
+ * for details.
  *
  * When a slot is empty, a short login lock taken with apcu_add() lets one process
  * log in while the others in the slot wait for the token it stores, so a burst of
