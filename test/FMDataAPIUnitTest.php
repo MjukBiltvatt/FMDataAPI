@@ -564,8 +564,8 @@ class FMDataAPIUnitTest extends TestCase
 
         $this->assertTrue($cache->acquireLoginLock(), 'The first process must get the lock.');
         $this->assertFalse($other->acquireLoginLock(), 'Another process must not get a lock that is held.');
-        $this->assertSame(0, apcu_key_info("{$key}_login_lock")['ttl'],
-            'The lock must not depend on an APCu TTL, which apc.use_request_time would shift.');
+        $this->assertSame(840, apcu_key_info("{$key}_login_lock")['ttl'],
+            'The lock\'s entry must have the tokens\' TTL, so that unused locks are removed.');
     }
 
     public function test_ApcuLoginLockCanBeTakenAtOnceAfterRelease()

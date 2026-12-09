@@ -32,7 +32,8 @@ use RuntimeException;
  * $loginLock constructor parameter. Its value holds its owner and its expiry time,
  * so apcu_cas() can release it, or take it over once it has expired, only while it
  * still holds the value expected. It expires by the clock rather than by an APCu TTL,
- * so that apc.use_request_time does not affect it. Other cache operations are not atomic, so
+ * so that apc.use_request_time does not affect it. Its APCu entry has the tokens' TTL
+ * only so that the locks of keys no longer used are removed. Other cache operations are not atomic, so
  * concurrent requests sharing the same cache key may occasionally still result in
  * redundant re-authentication against the FileMaker Server, for example when a
  * login takes longer than the lock lasts. This is considered an acceptable
@@ -138,8 +139,9 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
         $key = $this->loginLockKey();
         $now = (int)floor(microtime(true) * 1000);
         $owner = ($now + self::LOGIN_LOCK_MS) * 1000 + random_int(0, 999);
-        // Stored without a TTL: the expiry time in the value decides when the lock expires.
-        if (apcu_add($key, $owner)) {
+        // The expiry time in the value decides when the lock expires. The tokens' TTL only
+        // removes the entry once the key is no longer used; apcu_add() then creates it again.
+        if (apcu_add($key, $owner, $this->ttl)) {
             $this->loginLockOwner = $owner;
             return true;
         }
@@ -147,7 +149,7 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
         $current = apcu_fetch($key, $success);
         if (!$success) {
             // The lock was cleared since apcu_add() failed, or APCu cannot store it.
-            if (apcu_add($key, $owner)) {
+            if (apcu_add($key, $owner, $this->ttl)) {
                 $this->loginLockOwner = $owner;
                 return true;
             }
