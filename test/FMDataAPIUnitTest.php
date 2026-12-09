@@ -530,4 +530,99 @@ class FMDataAPIUnitTest extends TestCase
         $this->assertNull($cache->get(), 'No token must be stored.');
         $this->assertFalse($cache->loginLockHeld(), 'The login lock must be released after a failed login.');
     }
+
+    /**
+     * Returns an ApcuSessionCache for the given key, or skips the test if APCu is not enabled
+     * (in the CLI, it also needs apc.enable_cli=1).
+     */
+    private function makeApcuSessionCache(string $key)
+    {
+        if (!function_exists('apcu_enabled') || !apcu_enabled()) {
+            $this->markTestSkipped('APCu is not enabled.');
+        }
+        $cache = new class(1) extends SessionCache\ApcuSessionCache {
+            public function currentKey(): string
+            {
+                return $this->key;
+            }
+        };
+        $cache->setKey($key);
+        return $cache;
+    }
+
+    /** Makes the current login lock of the key look as if it expired a moment ago. */
+    private function expireApcuLoginLock(string $key): void
+    {
+        apcu_store("{$key}_login_lock", ((int)floor(microtime(true) * 1000) - 1) * 1000);
+    }
+
+    public function test_ApcuLoginLockIsHeldByOneProcess()
+    {
+        $key = uniqid('fmdataapi_test_', true);
+        $cache = $this->makeApcuSessionCache($key);
+        $other = $this->makeApcuSessionCache($key);
+
+        $this->assertTrue($cache->acquireLoginLock(), 'The first process must get the lock.');
+        $this->assertFalse($other->acquireLoginLock(), 'Another process must not get a lock that is held.');
+        $this->assertSame(0, apcu_key_info("{$key}_login_lock")['ttl'],
+            'The lock must not depend on an APCu TTL, which apc.use_request_time would shift.');
+    }
+
+    public function test_ApcuLoginLockCanBeTakenAtOnceAfterRelease()
+    {
+        $key = uniqid('fmdataapi_test_', true);
+        $cache = $this->makeApcuSessionCache($key);
+        $other = $this->makeApcuSessionCache($key);
+
+        $cache->acquireLoginLock();
+        $cache->releaseLoginLock(); // as after a failed login
+
+        $this->assertTrue($other->acquireLoginLock(), 'A released lock must be free at once.');
+    }
+
+    public function test_ApcuLoginLockIsTakenOverOnceExpired()
+    {
+        $key = uniqid('fmdataapi_test_', true);
+        $cache = $this->makeApcuSessionCache($key);
+        $other = $this->makeApcuSessionCache($key);
+        $third = $this->makeApcuSessionCache($key);
+
+        $cache->acquireLoginLock(); // and its process dies
+        $this->expireApcuLoginLock($key);
+
+        $this->assertTrue($other->acquireLoginLock(), 'An expired lock must be taken over.');
+        $this->assertFalse($third->acquireLoginLock(), 'Only one process must take over an expired lock.');
+    }
+
+    public function test_ApcuLoginLockReleaseLeavesLockTakenOverByAnother()
+    {
+        $key = uniqid('fmdataapi_test_', true);
+        $cache = $this->makeApcuSessionCache($key);
+        $other = $this->makeApcuSessionCache($key);
+        $third = $this->makeApcuSessionCache($key);
+
+        $cache->acquireLoginLock();
+        $this->expireApcuLoginLock($key);
+        $other->acquireLoginLock();
+        $cache->releaseLoginLock(); // after its lock expired and was taken over
+
+        $this->assertFalse($third->acquireLoginLock(), 'The lock of the process that took it over must be left alone.');
+    }
+
+    public function test_ApcuReloginAfterRejectedTokenDoesNotWaitForLock()
+    {
+        $cache = $this->makeApcuSessionCache(uniqid('fmdataapi_test_', true));
+        $first = $this->makeScriptedProvider($cache, [[0, 'first']]);
+        apcu_delete([$cache->currentKey(), "{$cache->currentKey()}_login_lock"]); // left by earlier runs
+        $this->assertTrue($first->login(), 'The first login must succeed.');
+        $cache->delete(); // FileMaker rejected the token soon after the login
+
+        $second = $this->makeScriptedProvider($cache, [[0, 'second']]);
+        $second->setLoginLockWait(2.0);
+        $started = microtime(true);
+
+        $this->assertTrue($second->login(), 'The second login must succeed.');
+        $this->assertLessThan(1.0, microtime(true) - $started, 'The second login must not wait for the first login\'s lock.');
+        $this->assertEquals('second', $cache->get(), 'The new token must be stored in the cache.');
+    }
 }
