@@ -21,23 +21,58 @@ use RuntimeException;
  * only appropriate in environments where server memory access is properly
  * restricted.
  *
- * Note that cache operations in this implementation are not atomic. While care
- * has been taken to minimize the risk of race conditions, concurrent requests
- * sharing the same cache key may occasionally result in redundant
- * re-authentication against the FileMaker Server. This is considered an
- * acceptable trade-off given the constraints of the current implementation.
- *
  * Sessions can be kept in a pool so that requests from different PHP processes
  * can run their database work in FileMaker in parallel. Requests handled in
  * threads of one process share a slot. See {@see AbstractSessionCache} for
  * details.
  *
+ * When a slot is empty, a short login lock taken with apcu_add() lets one process
+ * log in while the others in the slot wait for the token it stores, so a burst of
+ * requests on a cold cache creates one session per slot. See {@see LoginLockInterface}.
+ * The lock lasts 3 seconds unless released sooner, and can be turned off with the
+ * $loginLock constructor parameter. When a login fails, the lock is released with a
+ * marker that lets processes log in without it for 1 second, so that while FileMaker
+ * rejects logins or cannot be reached, requests fail at once instead of retrying the
+ * failing login one after another. The lock's value holds its owner and its expiry
+ * time, so apcu_cas() can release it, or take it over once it has expired, only while
+ * it still holds the value expected. It expires by the clock rather than by an APCu
+ * TTL, so that apc.use_request_time does not affect it. Its APCu entry has the tokens'
+ * TTL only so that the locks of keys no longer used are removed. Other cache
+ * operations are not atomic, so concurrent requests sharing the same cache key may
+ * occasionally still result in redundant re-authentication against the FileMaker
+ * Server, for example when a login takes longer than the lock lasts. This is
+ * considered an acceptable trade-off given the constraints of the current
+ * implementation.
+ *
  * @package INTERMediator\FileMakerServer\RESTAPI\SessionCache
  * @link https://github.com/msyk/FMDataAPI GitHub Repository
  * @version 38
  */
-class ApcuSessionCache extends AbstractSessionCache
+class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterface
 {
+    /**
+     * Milliseconds after which the login lock expires, if its holder has not released it.
+     */
+    private const LOGIN_LOCK_MS = 3000;
+
+    /**
+     * Milliseconds after a failed login during which processes log in without the lock.
+     */
+    private const LOGIN_FAILED_MS = 1000;
+
+    /**
+     * Whether to take the login lock.
+     */
+    private bool $loginLock;
+
+    /**
+     * Value of the login lock while this process holds it: the lock's expiry time in
+     * milliseconds times 1000, plus a random number below 1000. A released lock holds 0,
+     * and one released after a failed login holds minus the time in milliseconds until
+     * which processes log in without it.
+     */
+    private int|null $loginLockOwner = null;
+
     /**
      * ApcuSessionCache constructor.
      * @param int $poolSize Number of cache slots, each holding one shared Data API
@@ -45,12 +80,22 @@ class ApcuSessionCache extends AbstractSessionCache
      *                      web server runs requests in separate PHP processes, such
      *                      as PHP-FPM, a larger pool, such as 8, is recommended.
      *                      See {@see AbstractSessionCache::__construct()}.
+     * @param bool $loginLock Whether to take a short login lock when a slot is empty, so
+     *                        that one process logs in while the others wait for its token.
+     *                        Defaults to true. Set to false to log in without a lock, so
+     *                        that every process that finds the slot empty logs in. The lock
+     *                        needs 64-bit integers, so 32-bit PHP always logs in without it.
+     *                        See {@see LoginLockInterface}.
      * @throws RuntimeException If APCu is not available.
      * @throws \InvalidArgumentException If $poolSize is less than 1.
      */
-    public function __construct(int $poolSize = 1)
+    public function __construct(int $poolSize = 1, bool $loginLock = true)
     {
         parent::__construct(poolSize: $poolSize);
+        // PHP_INT_SIZE is the size of an int in bytes: 8 on 64-bit PHP, 4 on 32-bit PHP. The lock's
+        // value, its expiry time in milliseconds times 1000, needs about 51 bits, and apcu_cas()
+        // works only on ints, so 32-bit PHP logs in without the lock.
+        $this->loginLock = $loginLock && PHP_INT_SIZE >= 8;
         if (!function_exists('apcu_enabled') || !apcu_enabled()) {
             throw new RuntimeException("APCu is required to use ApcuSessionCache.");
         }
@@ -91,5 +136,83 @@ class ApcuSessionCache extends AbstractSessionCache
     public function delete(): bool
     {
         return apcu_delete($this->key);
+    }
+
+    /**
+     * Tries to take the login lock for the current key with apcu_add(), without waiting.
+     *
+     * Takes over a lock that was released or has expired with apcu_cas(), so that only one
+     * waiting process gets it. If the lock is turned off, or APCu cannot store it, for
+     * example because the cache is full, returns true so the caller logs in without a lock
+     * rather than wait.
+     *
+     * @return bool False if another process holds the lock, true otherwise.
+     */
+    public function acquireLoginLock(): bool
+    {
+        if (!$this->loginLock) {
+            return true;
+        }
+        $key = $this->loginLockKey();
+        $now = (int)floor(microtime(true) * 1000);
+        $owner = ($now + self::LOGIN_LOCK_MS) * 1000 + random_int(0, 999);
+        // The expiry time in the value decides when the lock expires. The tokens' TTL only
+        // removes the entry once the key is no longer used; apcu_add() then creates it again.
+        if (apcu_add($key, $owner, $this->ttl)) {
+            $this->loginLockOwner = $owner;
+            return true;
+        }
+        $success = false;
+        $current = apcu_fetch($key, $success);
+        if (!$success) {
+            // The lock was cleared since apcu_add() failed, or APCu cannot store it.
+            if (apcu_add($key, $owner, $this->ttl)) {
+                $this->loginLockOwner = $owner;
+                return true;
+            }
+            return !apcu_exists($key);
+        }
+        if (!is_int($current)) {
+            return false;
+        }
+        if ($current < 0) {
+            // A login failed a moment ago: log in without the lock until the marker expires,
+            // so that requests fail at once instead of retrying the failing login in turn.
+            if (-$current > $now) {
+                return true;
+            }
+        } elseif (intdiv($current, 1000) > $now) {
+            return false;
+        }
+        if (apcu_cas($key, $current, $owner)) {
+            $this->loginLockOwner = $owner;
+            return true;
+        }
+        return false; // Another process took it over first.
+    }
+
+    /**
+     * Releases the login lock if this process still holds it.
+     *
+     * apcu_cas() replaces the lock's value only if it is still this process's value, so a
+     * lock that expired and was then taken by another process is left alone. The new
+     * value is 0, or after a failed login a marker that lets processes log in without the
+     * lock for a moment.
+     *
+     * @param bool $loginFailed Whether the login failed, so that no token was stored.
+     */
+    public function releaseLoginLock(bool $loginFailed = false): void
+    {
+        if ($this->loginLockOwner === null) {
+            return;
+        }
+        $released = $loginFailed ? -((int)floor(microtime(true) * 1000) + self::LOGIN_FAILED_MS) : 0;
+        apcu_cas($this->loginLockKey(), $this->loginLockOwner, $released);
+        $this->loginLockOwner = null;
+    }
+
+    private function loginLockKey(): string
+    {
+        return "{$this->key}_login_lock";
     }
 }
