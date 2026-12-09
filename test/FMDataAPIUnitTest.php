@@ -533,12 +533,16 @@ class FMDataAPIUnitTest extends TestCase
 
     /**
      * Returns an ApcuSessionCache for the given key, or skips the test if APCu is not enabled
-     * (in the CLI, it also needs apc.enable_cli=1).
+     * (in the CLI, it also needs apc.enable_cli=1) or on 32-bit PHP, where the cache logs in
+     * without the login lock.
      */
     private function makeApcuSessionCache(string $key)
     {
         if (!function_exists('apcu_enabled') || !apcu_enabled()) {
             $this->markTestSkipped('APCu is not enabled.');
+        }
+        if (PHP_INT_SIZE < 8) {
+            $this->markTestSkipped('The APCu login lock needs 64-bit integers.');
         }
         $cache = new class(1) extends SessionCache\ApcuSessionCache {
             public function currentKey(): string
