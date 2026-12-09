@@ -21,9 +21,10 @@ use RuntimeException;
  * only appropriate in environments where server memory access is properly
  * restricted.
  *
- * Sessions are kept in a pool so that requests from different PHP processes can
- * run their database work in FileMaker in parallel. Requests handled in threads
- * of one process share a slot. See {@see AbstractSessionCache} for details.
+ * Sessions can be kept in a pool so that requests from different PHP processes
+ * can run their database work in FileMaker in parallel. Requests handled in
+ * threads of one process share a slot. See {@see AbstractSessionCache} for
+ * details.
  *
  * When a slot is empty, a short login lock taken with apcu_add() lets one process
  * log in while the others in the slot wait for the token it stores, so a burst of
@@ -64,7 +65,9 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
     /**
      * ApcuSessionCache constructor.
      * @param int $poolSize Number of cache slots, each holding one shared Data API
-     *                      session. Defaults to 8. Use 1 for a single shared session.
+     *                      session. Defaults to 1, a single shared session. If your
+     *                      web server runs requests in separate PHP processes, such
+     *                      as PHP-FPM, a larger pool, such as 8, is recommended.
      *                      See {@see AbstractSessionCache::__construct()}.
      * @param bool $loginLock Whether to take a short login lock when a slot is empty, so
      *                        that one process logs in while the others wait for its token.
@@ -75,7 +78,7 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
      * @throws RuntimeException If APCu is not available.
      * @throws \InvalidArgumentException If $poolSize is less than 1.
      */
-    public function __construct(int $poolSize = 8, bool $loginLock = true)
+    public function __construct(int $poolSize = 1, bool $loginLock = true)
     {
         parent::__construct(poolSize: $poolSize);
         // PHP_INT_SIZE is the size of an int in bytes: 8 on 64-bit PHP, 4 on 32-bit PHP. The lock's

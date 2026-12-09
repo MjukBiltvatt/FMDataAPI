@@ -157,6 +157,12 @@ class CommunicationProvider
      */
     public bool $resumeScopeAfterReauth = false;
     /**
+     * Whether the last login() took its token from the session cache instead of logging in.
+     * @var bool
+     * @ignore
+     */
+    private bool $loginUsedCachedToken = false;
+    /**
      * @var bool
      * @ignore
      */
@@ -616,6 +622,7 @@ class CommunicationProvider
             $cached = $this->cachedTokenOrLoginLock($this->sessionCache);
             if ($cached !== null) {
                 $this->accessToken = $cached;
+                $this->loginUsedCachedToken = true;
                 if ($this->resumeScopeAfterReauth) {
                     $this->keepAuth = true;
                     $this->resumeScopeAfterReauth = false;
@@ -645,6 +652,7 @@ class CommunicationProvider
             $this->storeToProperties();
             if ($this->httpStatus == 200 && $this->errorCode == 0) {
                 $this->accessToken = $this->responseBody->response->token;
+                $this->loginUsedCachedToken = false;
                 if ($this->sessionCache !== null) {
                     $this->sessionCache->set($this->accessToken);
                 }
@@ -887,10 +895,8 @@ class CommunicationProvider
             // adopts instead of logging in again. The check and the delete are not atomic, so a
             // token stored in between can still be lost, at the cost of one extra login.
             // Preserve the in-process scope across the re-login.
-            $cachedToken = $this->sessionCache?->get();
-            if ($this->sessionCache !== null && $cachedToken === $rejectedToken) {
+            if ($this->sessionCache !== null && $this->sessionCache->get() === $rejectedToken) {
                 $this->sessionCache->delete();
-                $cachedToken = null;
             }
             $this->accessToken = null;
             $this->keepAuth = false;
@@ -916,8 +922,7 @@ class CommunicationProvider
 
             // A token adopted from the cache may be dead too, e.g. after a server restart: then
             // clear it and log in afresh, once. A token from a fresh login is not retried again.
-            $adoptedFromCache = $cachedToken !== null && $this->accessToken === $cachedToken;
-            if ($mayRetryAdoptedToken && $adoptedFromCache && $this->shouldRetryOnTokenError()) {
+            if ($mayRetryAdoptedToken && $this->loginUsedCachedToken && $this->shouldRetryOnTokenError()) {
                 $mayRetryAdoptedToken = false;
                 $rejectedToken = $this->accessToken;
                 continue;

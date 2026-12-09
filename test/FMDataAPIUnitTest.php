@@ -281,8 +281,8 @@ class FMDataAPIUnitTest extends TestCase
     {
         $cache = $this->makeMemorySessionCache();
         $cache->setKey('fm_token_abc');
-        $this->assertEquals('fm_token_abc_' . (getmypid() % 8), $cache->currentKey(),
-            'The default pool size must be 8.');
+        $this->assertEquals('fm_token_abc', $cache->currentKey(),
+            'The default pool size must be 1, a single shared session with the key from the library.');
     }
 
     public function test_SessionCachePoolKeepsTokensPerSlot()
@@ -408,6 +408,42 @@ class FMDataAPIUnitTest extends TestCase
         $this->assertEquals([['GET', 'stale'], ['GET', 'fresh'], ['POST', null], ['GET', 'new']],
             array_map(fn($call) => [$call['method'], $call['token']], $provider->calls),
             'After the cached token is rejected too, the request must be retried after logging in again.');
+    }
+
+    public function test_TokenRejectionReplacesDeadTokenCachedDuringRelogin()
+    {
+        // The cache holds the rejected 'stale'. Right after it is cleared, another worker stores
+        // 'fresh', which the re-login adopts, and which the server rejects too.
+        $cache = new class extends SessionCache\AbstractSessionCache {
+            public ?string $token = 'stale';
+            private int $deletes = 0;
+
+            public function get(): ?string
+            {
+                return $this->token;
+            }
+
+            public function set(string $value): bool
+            {
+                $this->token = $value;
+                return true;
+            }
+
+            public function delete(): bool
+            {
+                $this->token = $this->deletes++ === 0 ? 'fresh' : null;
+                return true;
+            }
+        };
+        $provider = $this->makeScriptedProvider($cache, [[952, ''], [952, ''], [0, 'new'], [0, '']]);
+        $provider->accessToken = 'stale';
+
+        $provider->callRestAPI(['layouts' => null], true);
+
+        $this->assertEquals('new', $cache->get(), 'A rejected token adopted during the re-login must be replaced.');
+        $this->assertEquals([['GET', 'stale'], ['GET', 'fresh'], ['POST', null], ['GET', 'new']],
+            array_map(fn($call) => [$call['method'], $call['token']], $provider->calls),
+            'After the adopted token is rejected too, the request must be retried after logging in again.');
     }
 
     public function test_TokenRejectionClearsSameCachedToken()
