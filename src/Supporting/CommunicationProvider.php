@@ -765,7 +765,8 @@ class CommunicationProvider
     /**
      * Sends a REST API request to the FileMaker Data API, retrying once on session invalidation if
      * the retryOnAccessTokenInvalidation property is enabled. If the retry used a token adopted
-     * from the session cache and that token is rejected too, it logs in afresh and retries once more.
+     * from the session cache and the server rejects that token too (error 952), it logs in afresh
+     * and retries once more.
      * @param array $params
      * @param bool $isAddToken
      * @param string $method
@@ -837,8 +838,11 @@ class CommunicationProvider
             }
 
             // A token adopted from the cache may be dead too, e.g. after a server restart: then
-            // clear it and log in afresh, once. A token from a fresh login is not retried again.
-            if ($mayRetryAdoptedToken && $this->loginUsedCachedToken && $this->shouldRetryOnTokenError()) {
+            // clear it and log in afresh, once. Only on 952, which rejects the token before the
+            // request runs: 112 can come from a session closed while the request ran, so the
+            // request may have partly run, and is not sent a third time. A token from a fresh
+            // login is not retried again.
+            if ($mayRetryAdoptedToken && $this->loginUsedCachedToken && $this->extractErrorCode() === 952) {
                 $mayRetryAdoptedToken = false;
                 $rejectedToken = $this->accessToken;
                 continue;
