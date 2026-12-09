@@ -554,10 +554,16 @@ class FMDataAPIUnitTest extends TestCase
         return $cache;
     }
 
-    /** Makes the current login lock of the key look as if it expired a moment ago. */
-    private function expireApcuLoginLock(string $key): void
+    /**
+     * Makes the login lock held by $holder look as if it expired a moment ago: the lock and the
+     * owner value $holder remembers both get an expiry time in the past. A process that takes
+     * the lock over then stores an expiry time in the future, so its value always differs.
+     */
+    private function expireApcuLoginLock($holder, string $key): void
     {
-        apcu_store("{$key}_login_lock", ((int)floor(microtime(true) * 1000) - 1) * 1000);
+        $expired = ((int)floor(microtime(true) * 1000) - 1) * 1000;
+        apcu_store("{$key}_login_lock", $expired, 840);
+        (new \ReflectionProperty(SessionCache\ApcuSessionCache::class, 'loginLockOwner'))->setValue($holder, $expired);
     }
 
     public function test_ApcuLoginLockIsHeldByOneProcess()
@@ -592,7 +598,7 @@ class FMDataAPIUnitTest extends TestCase
         $third = $this->makeApcuSessionCache($key);
 
         $cache->acquireLoginLock(); // and its process dies
-        $this->expireApcuLoginLock($key);
+        $this->expireApcuLoginLock($cache, $key);
 
         $this->assertTrue($other->acquireLoginLock(), 'An expired lock must be taken over.');
         $this->assertFalse($third->acquireLoginLock(), 'Only one process must take over an expired lock.');
@@ -606,7 +612,7 @@ class FMDataAPIUnitTest extends TestCase
         $third = $this->makeApcuSessionCache($key);
 
         $cache->acquireLoginLock();
-        $this->expireApcuLoginLock($key);
+        $this->expireApcuLoginLock($cache, $key);
         $other->acquireLoginLock();
         $cache->releaseLoginLock(); // after its lock expired and was taken over
 
