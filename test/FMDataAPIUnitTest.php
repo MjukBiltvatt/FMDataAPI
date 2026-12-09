@@ -352,6 +352,27 @@ class FMDataAPIUnitTest extends TestCase
             'After the cached token is rejected too, the request must be retried after logging in again.');
     }
 
+    public function test_TokenRejectionDoesNotResendAfterSessionClosedMidRequest()
+    {
+        // This process holds 'stale'; the cache holds 'fresh', whose session is closed while the
+        // retry with it runs, so the server answers 112 after the request may have partly run.
+        $cache = $this->makeMemorySessionCache();
+        $provider = $this->makeScriptedProvider($cache, [[952, ''], [112, '']]);
+        $cache->set('fresh');
+        $provider->accessToken = 'stale';
+
+        try {
+            $provider->callRestAPI(['layouts' => null], true, 'POST');
+            $this->fail('The 112 error of the retry must be thrown.');
+        } catch (Exception $e) {
+            $this->assertEquals(112, $e->getCode(), 'The 112 error of the retry must be thrown.');
+        }
+
+        $this->assertEquals([['POST', 'stale'], ['POST', 'fresh']],
+            array_map(fn($call) => [$call['method'], $call['token']], $provider->calls),
+            'A request that may have partly run must not be sent a third time.');
+    }
+
     public function test_TokenRejectionReplacesDeadTokenCachedDuringRelogin()
     {
         // The cache holds the rejected 'stale'. Right after it is cleared, another worker stores
