@@ -24,6 +24,16 @@ use InvalidArgumentException;
  * requests in different slots can run their database work in parallel, and
  * processes that share a slot take turns on its session.
  *
+ * The pool only spreads requests across PHP processes, because the slot comes
+ * from the process ID when the cache is constructed. It gives no parallelism
+ * on servers that handle every request in a single process, such as PHP's
+ * built-in web server, or in threads of one process, such as FrankenPHP, or
+ * Apache with a threaded MPM and thread-safe PHP: all their requests share one
+ * process ID, and so one slot. Processes forked after the cache was
+ * constructed also keep the slot of the process that constructed it. Pooling
+ * suits servers that run requests in separate processes, such as PHP-FPM or
+ * Apache's prefork MPM with mod_php.
+ *
  * The pool size is not a hard limit on Data API sessions. The cache is not
  * locked, so processes that find a slot empty at the same moment each log in.
  * The last token stored becomes the slot's session, and the others are logged
@@ -84,7 +94,9 @@ abstract class AbstractSessionCache implements SessionCacheInterface
      *                      work in FileMaker at the same time. Not a hard limit: processes
      *                      that find a slot empty at the same moment each log in,
      *                      briefly creating extra sessions. Defaults to 1, a single
-     *                      shared session. Keep it modest: parallel sessions share the
+     *                      shared session. A larger pool only helps on servers that
+     *                      run requests in separate PHP processes; see the class
+     *                      description. Keep it modest: parallel sessions share the
      *                      server's capacity, so each added session speeds up slow
      *                      operations less, and every parallel request also competes
      *                      with other FileMaker users.

@@ -66,7 +66,8 @@ class FMDataAPI
      * startCommunication() / endCommunication(), avoiding redundant logins against the FileMaker Server.
      * By default all requests share a single session. Caches that extend {@see SessionCache\AbstractSessionCache}
      * can keep a pool of sessions instead, so that requests from different PHP processes can run their
-     * database work in FileMaker in parallel; see {@see SessionCache\AbstractSessionCache} for the pool size.
+     * database work in FileMaker in parallel; see {@see SessionCache\AbstractSessionCache} for the pool size
+     * and the servers where pooling helps.
      * When a session cache is specified, {@see self::setRetryOnAccessTokenInvalidation()} is
      * automatically set to true, ensuring the library re-authenticates and retries the request if
      * the cached token has expired on the FileMaker Server.

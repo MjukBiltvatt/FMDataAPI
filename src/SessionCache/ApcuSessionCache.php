@@ -29,8 +29,9 @@ use RuntimeException;
  *
  * By default a single session is shared. With a pool size greater than 1,
  * sessions are kept in a pool so that requests from different PHP processes can
- * run their database work in FileMaker in parallel. See {@see AbstractSessionCache}
- * for details.
+ * run their database work in FileMaker in parallel. This gives no parallelism on
+ * servers that run every request in one process or in threads of one process.
+ * See {@see AbstractSessionCache} for details.
  *
  * @package INTERMediator\FileMakerServer\RESTAPI\SessionCache
  * @link https://github.com/msyk/FMDataAPI GitHub Repository
@@ -41,8 +42,9 @@ class ApcuSessionCache extends AbstractSessionCache
     /**
      * ApcuSessionCache constructor.
      * @param int $poolSize Number of cache slots, each holding one shared Data API
-     *                      session. Defaults to 1, a single shared session.
-     *                      See {@see AbstractSessionCache::__construct()}.
+     *                      session. Defaults to 1, a single shared session. A larger
+     *                      pool only helps on servers that run requests in separate
+     *                      PHP processes. See {@see AbstractSessionCache::__construct()}.
      * @throws RuntimeException If APCu is not available.
      * @throws \InvalidArgumentException If $poolSize is less than 1.
      */
