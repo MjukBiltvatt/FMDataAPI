@@ -230,8 +230,8 @@ class FMDataAPIUnitTest extends TestCase
     {
         $cache = $this->makeMemorySessionCache();
         $cache->setKey('fm_token_abc');
-        $this->assertEquals('fm_token_abc_' . (getmypid() % 8), $cache->currentKey(),
-            'The default pool size must be 8.');
+        $this->assertEquals('fm_token_abc', $cache->currentKey(),
+            'The default pool size must be 1, a single shared session with the key from the library.');
     }
 
     public function test_SessionCachePoolKeepsTokensPerSlot()

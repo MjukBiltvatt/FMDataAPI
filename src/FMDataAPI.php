@@ -64,7 +64,8 @@ class FMDataAPI
      * per communication scope when using startCommunication() / endCommunication().
      * If specified, session tokens are persisted and reused across requests via
      * startCommunication() / endCommunication(), avoiding redundant logins against the FileMaker Server.
-     * Tokens are kept in a pool of sessions so that requests from different PHP processes can run their
+     * By default all requests share a single session. Caches that extend {@see SessionCache\AbstractSessionCache}
+     * can keep a pool of sessions instead, so that requests from different PHP processes can run their
      * database work in FileMaker in parallel; see {@see SessionCache\AbstractSessionCache} for the pool size.
      * When a session cache is specified, {@see self::setRetryOnAccessTokenInvalidation()} is
      * automatically set to true, ensuring the library re-authenticates and retries the request if
