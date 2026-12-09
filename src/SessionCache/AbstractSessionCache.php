@@ -18,11 +18,11 @@ use InvalidArgumentException;
  * little database work are barely slowed by sharing a session, but if every PHP
  * process shared a single cached token, requests with slow finds would wait for
  * each other, however many PHP processes are running. To avoid that, the cache
- * keeps a pool of slots, each holding one shared session: each PHP process uses
- * the slot given by its process ID modulo the pool size, so requests in
+ * can keep a pool of slots, each holding one shared session: each PHP process
+ * uses the slot given by its process ID modulo the pool size, so requests in
  * different slots can run their database work in parallel, and processes that
- * share a slot take turns on its session. A pool size of 1 gives a single
- * shared session.
+ * share a slot take turns on its session. The pool size defaults to 1, a
+ * single shared session.
  *
  * The pool spreads requests only across PHP processes, because each cache
  * object takes its slot from the process ID when it is constructed, and a
@@ -93,16 +93,19 @@ abstract class AbstractSessionCache implements SessionCacheInterface
      *                      session, and so about how many requests can run database
      *                      work in FileMaker at the same time. Not a hard limit: processes
      *                      that find a slot empty at the same moment each log in,
-     *                      briefly creating extra sessions. Defaults to 8. Use 1
-     *                      for a single shared session. The pool spreads requests
-     *                      only across PHP processes; see the class description.
+     *                      briefly creating extra sessions. Defaults to 1, a single
+     *                      shared session, as in earlier versions. If your web
+     *                      server runs requests in separate PHP processes, such as
+     *                      PHP-FPM, a larger pool, such as 8, is recommended, so that
+     *                      requests with slow finds don't wait for each other; see
+     *                      the class description for the servers where it helps.
      *                      Keep it modest: parallel sessions share the server's
      *                      capacity, so each added session speeds up slow
      *                      operations less, and every parallel request also
      *                      competes with other FileMaker users.
      * @throws InvalidArgumentException If $poolSize is less than 1.
      */
-    public function __construct(int $defaultTtl = 840, int $poolSize = 8)
+    public function __construct(int $defaultTtl = 840, int $poolSize = 1)
     {
         if ($poolSize < 1) {
             throw new InvalidArgumentException("The session pool size must be at least 1.");
