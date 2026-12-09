@@ -13,13 +13,15 @@ use InvalidArgumentException;
  * are managed internally by the library. The cache key and TTL will not change
  * during a single PHP request.
  *
- * FileMaker Server handles the calls of one Data API session one at a time. If
- * every PHP process shared a single cached token, only one request at a time
- * could work in FileMaker, however many PHP processes are running. To avoid
- * that, the cache keeps a pool of slots, each holding one shared session: each
- * PHP process uses the slot given by its process ID modulo the pool size, so
- * requests in different slots can work in FileMaker in parallel, and processes
- * that share a slot take turns on its session. A pool size of 1 gives a single
+ * FileMaker Server accepts several calls on one Data API session at once, but
+ * runs the session's database work, such as finds, one at a time. Calls that do
+ * little database work are barely slowed by sharing a session, but if every PHP
+ * process shared a single cached token, requests with slow finds would wait for
+ * each other, however many PHP processes are running. To avoid that, the cache
+ * keeps a pool of slots, each holding one shared session: each PHP process uses
+ * the slot given by its process ID modulo the pool size, so requests in
+ * different slots can run their database work in parallel, and processes that
+ * share a slot take turns on its session. A pool size of 1 gives a single
  * shared session.
  *
  * The pool size is not a hard limit on Data API sessions. The cache is not
@@ -78,14 +80,14 @@ abstract class AbstractSessionCache implements SessionCacheInterface
      *                        value if your FileMaker Server is configured with a
      *                        different session timeout.
      * @param int $poolSize Number of cache slots, each holding one shared Data API
-     *                      session, and so about how many requests can work in
-     *                      FileMaker at the same time. Not a hard limit: processes
+     *                      session, and so about how many requests can run database
+     *                      work in FileMaker at the same time. Not a hard limit: processes
      *                      that find a slot empty at the same moment each log in,
      *                      briefly creating extra sessions. Defaults to 8. Use 1
-     *                      for a single shared session. Keep it modest: FileMaker
-     *                      runs heavy operations on the same data largely one at a
-     *                      time anyway, and every parallel request also competes
-     *                      with other FileMaker users.
+     *                      for a single shared session. Keep it modest: parallel
+     *                      sessions share the server's capacity, so each added
+     *                      session speeds up slow operations less, and every
+     *                      parallel request also competes with other FileMaker users.
      * @throws InvalidArgumentException If $poolSize is less than 1.
      */
     public function __construct(int $defaultTtl = 840, int $poolSize = 8)

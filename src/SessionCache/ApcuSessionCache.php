@@ -28,7 +28,8 @@ use RuntimeException;
  * acceptable trade-off given the constraints of the current implementation.
  *
  * Sessions are kept in a pool so that requests from different PHP processes can
- * work in FileMaker in parallel. See {@see AbstractSessionCache} for details.
+ * run their database work in FileMaker in parallel. See {@see AbstractSessionCache}
+ * for details.
  *
  * @package INTERMediator\FileMakerServer\RESTAPI\SessionCache
  * @link https://github.com/msyk/FMDataAPI GitHub Repository
