@@ -193,6 +193,9 @@ class FMDataAPIUnitTest extends TestCase
             /** @var list<bool> Whether the login lock was held at each call of set(). */
             public array $lockedWhenSet = [];
 
+            /** @var list<bool> The $loginFailed argument of each call of releaseLoginLock(). */
+            public array $releases = [];
+
             private ?string $lockOwner = null;
 
             private function runBefore(string $method): void
@@ -234,8 +237,9 @@ class FMDataAPIUnitTest extends TestCase
                 return true;
             }
 
-            public function releaseLoginLock(): void
+            public function releaseLoginLock(bool $loginFailed = false): void
             {
+                $this->releases[] = $loginFailed;
                 if ($this->lockOwner !== null && ($this->store["{$this->key}_login_lock"] ?? null) === $this->lockOwner) {
                     unset($this->store["{$this->key}_login_lock"]);
                 }
@@ -482,6 +486,7 @@ class FMDataAPIUnitTest extends TestCase
         $this->assertEquals('new', $cache->get(), 'The new token must be stored in the cache.');
         $this->assertEquals([true], $cache->lockedWhenSet, 'The token must be stored while holding the login lock.');
         $this->assertFalse($cache->loginLockHeld(), 'The login lock must be released after the login.');
+        $this->assertEquals([false], $cache->releases, 'The lock must be released as after a successful login.');
     }
 
     public function test_LoginWaitsForTokenFromLockHolder()
@@ -604,6 +609,7 @@ class FMDataAPIUnitTest extends TestCase
 
         $this->assertNull($cache->get(), 'No token must be stored.');
         $this->assertFalse($cache->loginLockHeld(), 'The login lock must be released after a failed login.');
+        $this->assertEquals([true], $cache->releases, 'The lock must be released as after a failed login.');
     }
 
     /**
@@ -681,17 +687,51 @@ class FMDataAPIUnitTest extends TestCase
 
     public function test_ApcuLoginLockReleaseLeavesLockTakenOverByAnother()
     {
+        foreach ([false, true] as $loginFailed) {
+            $key = uniqid('fmdataapi_test_', true);
+            $cache = $this->makeApcuSessionCache($key);
+            $other = $this->makeApcuSessionCache($key);
+            $third = $this->makeApcuSessionCache($key);
+
+            $cache->acquireLoginLock();
+            $this->expireApcuLoginLock($cache, $key);
+            $other->acquireLoginLock();
+            $cache->releaseLoginLock($loginFailed); // after its lock expired and was taken over
+
+            $this->assertFalse($third->acquireLoginLock(),
+                'The lock of the process that took it over must be left alone, whether or not the login failed.');
+        }
+    }
+
+    public function test_ApcuLoginLockLetsAllLogInAfterFailedLogin()
+    {
         $key = uniqid('fmdataapi_test_', true);
         $cache = $this->makeApcuSessionCache($key);
         $other = $this->makeApcuSessionCache($key);
         $third = $this->makeApcuSessionCache($key);
 
         $cache->acquireLoginLock();
-        $this->expireApcuLoginLock($cache, $key);
-        $other->acquireLoginLock();
-        $cache->releaseLoginLock(); // after its lock expired and was taken over
+        $cache->releaseLoginLock(loginFailed: true);
 
-        $this->assertFalse($third->acquireLoginLock(), 'The lock of the process that took it over must be left alone.');
+        $this->assertTrue($other->acquireLoginLock(), 'Right after a failed login, a process must log in at once.');
+        $this->assertTrue($third->acquireLoginLock(),
+            'Right after a failed login, processes must not wait for each other to retry the login.');
+    }
+
+    public function test_ApcuLoginLockIsTakenAgainOnceFailedLoginMarkerExpires()
+    {
+        $key = uniqid('fmdataapi_test_', true);
+        $cache = $this->makeApcuSessionCache($key);
+        $other = $this->makeApcuSessionCache($key);
+        $third = $this->makeApcuSessionCache($key);
+
+        $cache->acquireLoginLock();
+        $cache->releaseLoginLock(loginFailed: true);
+        // Make the failed-login marker look as if it expired a moment ago.
+        apcu_store("{$key}_login_lock", -((int)floor(microtime(true) * 1000) - 1), 840);
+
+        $this->assertTrue($other->acquireLoginLock(), 'Once the marker expires, the lock must be taken.');
+        $this->assertFalse($third->acquireLoginLock(), 'Once the marker expires, only one process must hold the lock.');
     }
 
     public function test_ApcuReloginAfterRejectedTokenDoesNotWaitForLock()

@@ -647,12 +647,14 @@ class CommunicationProvider
         $params = ["sessions" => null];
         $request = [];
         $request["fmDataSource"] = (!is_null($this->fmDataSource)) ? $this->fmDataSource : [];
+        $loginFailed = true;
         try {
             $this->callRestAPIWithoutRetry($params, false, "POST", $request, $headers); // Throw Exception
             $this->storeToProperties();
             if ($this->httpStatus == 200 && $this->errorCode == 0) {
                 $this->accessToken = $this->responseBody->response->token;
                 $this->loginUsedCachedToken = false;
+                $loginFailed = false;
                 if ($this->sessionCache !== null) {
                     $this->sessionCache->set($this->accessToken);
                 }
@@ -666,7 +668,7 @@ class CommunicationProvider
             $this->accessToken = null;
             throw $e;
         } finally {
-            $this->releaseLoginLock();
+            $this->releaseLoginLock($loginFailed);
         }
         return false;
     }
@@ -676,7 +678,8 @@ class CommunicationProvider
      * while another process holds the lock, for the token that process stores.
      *
      * Returns null when this process must log in: it then holds the login lock, unless the
-     * cache has no lock or the wait timed out, and logs in without it.
+     * cache has no lock, lets it log in without the lock after a failed login, or the wait
+     * timed out, and logs in without it.
      * @param SessionCacheInterface $cache
      * @return string|null
      * @ignore
@@ -714,16 +717,17 @@ class CommunicationProvider
 
     /**
      * Releases the login lock of the session cache, if this process holds it.
+     * @param bool $loginFailed Whether the login failed, so that no token was stored.
      * @ignore
      */
-    private function releaseLoginLock(): void
+    private function releaseLoginLock(bool $loginFailed = false): void
     {
         if (!$this->holdsLoginLock) {
             return;
         }
         $this->holdsLoginLock = false;
         if ($this->sessionCache instanceof LoginLockInterface) {
-            $this->sessionCache->releaseLoginLock();
+            $this->sessionCache->releaseLoginLock($loginFailed);
         }
     }
 

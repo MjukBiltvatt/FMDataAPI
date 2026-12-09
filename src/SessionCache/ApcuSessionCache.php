@@ -30,15 +30,19 @@ use RuntimeException;
  * log in while the others in the slot wait for the token it stores, so a burst of
  * requests on a cold cache creates one session per slot. See {@see LoginLockInterface}.
  * The lock lasts 3 seconds unless released sooner, and can be turned off with the
- * $loginLock constructor parameter. Its value holds its owner and its expiry time,
- * so apcu_cas() can release it, or take it over once it has expired, only while it
- * still holds the value expected. It expires by the clock rather than by an APCu TTL,
- * so that apc.use_request_time does not affect it. Its APCu entry has the tokens' TTL
- * only so that the locks of keys no longer used are removed. Other cache operations are not atomic, so
- * concurrent requests sharing the same cache key may occasionally still result in
- * redundant re-authentication against the FileMaker Server, for example when a
- * login takes longer than the lock lasts. This is considered an acceptable
- * trade-off given the constraints of the current implementation.
+ * $loginLock constructor parameter. When a login fails, the lock is released with a
+ * marker that lets processes log in without it for 1 second, so that while FileMaker
+ * rejects logins or cannot be reached, requests fail at once instead of retrying the
+ * failing login one after another. The lock's value holds its owner and its expiry
+ * time, so apcu_cas() can release it, or take it over once it has expired, only while
+ * it still holds the value expected. It expires by the clock rather than by an APCu
+ * TTL, so that apc.use_request_time does not affect it. Its APCu entry has the tokens'
+ * TTL only so that the locks of keys no longer used are removed. Other cache
+ * operations are not atomic, so concurrent requests sharing the same cache key may
+ * occasionally still result in redundant re-authentication against the FileMaker
+ * Server, for example when a login takes longer than the lock lasts. This is
+ * considered an acceptable trade-off given the constraints of the current
+ * implementation.
  *
  * @package INTERMediator\FileMakerServer\RESTAPI\SessionCache
  * @link https://github.com/msyk/FMDataAPI GitHub Repository
@@ -52,13 +56,20 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
     private const LOGIN_LOCK_MS = 3000;
 
     /**
+     * Milliseconds after a failed login during which processes log in without the lock.
+     */
+    private const LOGIN_FAILED_MS = 1000;
+
+    /**
      * Whether to take the login lock.
      */
     private bool $loginLock;
 
     /**
      * Value of the login lock while this process holds it: the lock's expiry time in
-     * milliseconds times 1000, plus a random number below 1000. A released lock holds 0.
+     * milliseconds times 1000, plus a random number below 1000. A released lock holds 0,
+     * and one released after a failed login holds minus the time in milliseconds until
+     * which processes log in without it.
      */
     private int|null $loginLockOwner = null;
 
@@ -161,7 +172,16 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
             }
             return !apcu_exists($key);
         }
-        if (!is_int($current) || intdiv($current, 1000) > $now) {
+        if (!is_int($current)) {
+            return false;
+        }
+        if ($current < 0) {
+            // A login failed a moment ago: log in without the lock until the marker expires,
+            // so that requests fail at once instead of retrying the failing login in turn.
+            if (-$current > $now) {
+                return true;
+            }
+        } elseif (intdiv($current, 1000) > $now) {
             return false;
         }
         if (apcu_cas($key, $current, $owner)) {
@@ -174,15 +194,20 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
     /**
      * Releases the login lock if this process still holds it.
      *
-     * apcu_cas() replaces the lock's value with 0 only if it is still this process's value,
-     * so a lock that expired and was then taken by another process is left alone.
+     * apcu_cas() replaces the lock's value only if it is still this process's value, so a
+     * lock that expired and was then taken by another process is left alone. The new
+     * value is 0, or after a failed login a marker that lets processes log in without the
+     * lock for a moment.
+     *
+     * @param bool $loginFailed Whether the login failed, so that no token was stored.
      */
-    public function releaseLoginLock(): void
+    public function releaseLoginLock(bool $loginFailed = false): void
     {
         if ($this->loginLockOwner === null) {
             return;
         }
-        apcu_cas($this->loginLockKey(), $this->loginLockOwner, 0);
+        $released = $loginFailed ? -((int)floor(microtime(true) * 1000) + self::LOGIN_FAILED_MS) : 0;
+        apcu_cas($this->loginLockKey(), $this->loginLockOwner, $released);
         $this->loginLockOwner = null;
     }
 
