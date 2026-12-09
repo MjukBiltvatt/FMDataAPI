@@ -28,9 +28,11 @@ use RuntimeException;
  * When a slot is empty, a short login lock taken with apcu_add() lets one process
  * log in while the others in the slot wait for the token it stores, so a burst of
  * requests on a cold cache creates one session per slot. See {@see LoginLockInterface}.
- * The lock expires after a few seconds, and can be turned off with the $loginLock
- * constructor parameter. It is never deleted, only left to expire, so if the login
- * fails, the waiting processes take over once it expires. Other cache operations are not atomic, so
+ * The lock lasts 3 seconds unless released sooner, and can be turned off with the
+ * $loginLock constructor parameter. Its value holds its owner and its expiry time,
+ * so apcu_cas() can release it, or take it over once it has expired, only while it
+ * still holds the value expected. It expires by the clock rather than by an APCu TTL,
+ * so that apc.use_request_time does not affect it. Other cache operations are not atomic, so
  * concurrent requests sharing the same cache key may occasionally still result in
  * redundant re-authentication against the FileMaker Server, for example when a
  * login takes longer than the lock lasts. This is considered an acceptable
@@ -43,15 +45,20 @@ use RuntimeException;
 class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterface
 {
     /**
-     * Seconds after which the login lock expires by itself. APCu checks expiry in whole
-     * seconds, so the lock lasts between 3 and 4 seconds.
+     * Milliseconds after which the login lock expires, if its holder has not released it.
      */
-    private const LOGIN_LOCK_TTL = 3;
+    private const LOGIN_LOCK_MS = 3000;
 
     /**
      * Whether to take the login lock.
      */
     private bool $loginLock;
+
+    /**
+     * Value of the login lock while this process holds it: the lock's expiry time in
+     * milliseconds times 1000, plus a random number below 1000. A released lock holds 0.
+     */
+    private int|null $loginLockOwner = null;
 
     /**
      * ApcuSessionCache constructor.
@@ -61,7 +68,8 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
      * @param bool $loginLock Whether to take a short login lock when a slot is empty, so
      *                        that one process logs in while the others wait for its token.
      *                        Defaults to true. Set to false to log in without a lock, so
-     *                        that every process that finds the slot empty logs in.
+     *                        that every process that finds the slot empty logs in. The lock
+     *                        needs 64-bit integers, so 32-bit PHP always logs in without it.
      *                        See {@see LoginLockInterface}.
      * @throws RuntimeException If APCu is not available.
      * @throws \InvalidArgumentException If $poolSize is less than 1.
@@ -69,7 +77,7 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
     public function __construct(int $poolSize = 8, bool $loginLock = true)
     {
         parent::__construct(poolSize: $poolSize);
-        $this->loginLock = $loginLock;
+        $this->loginLock = $loginLock && PHP_INT_SIZE >= 8;
         if (!function_exists('apcu_enabled') || !apcu_enabled()) {
             throw new RuntimeException("APCu is required to use ApcuSessionCache.");
         }
@@ -115,9 +123,10 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
     /**
      * Tries to take the login lock for the current key with apcu_add(), without waiting.
      *
-     * The lock expires after a few seconds. If the lock is turned off, or APCu cannot store
-     * it, for example because the cache is full, returns true so the caller logs in without
-     * a lock rather than wait.
+     * Takes over a lock that was released or has expired with apcu_cas(), so that only one
+     * waiting process gets it. If the lock is turned off, or APCu cannot store it, for
+     * example because the cache is full, returns true so the caller logs in without a lock
+     * rather than wait.
      *
      * @return bool False if another process holds the lock, true otherwise.
      */
@@ -126,25 +135,47 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
         if (!$this->loginLock) {
             return true;
         }
-        if (apcu_add($this->loginLockKey(), true, self::LOGIN_LOCK_TTL)) {
+        $key = $this->loginLockKey();
+        $now = (int)floor(microtime(true) * 1000);
+        $owner = ($now + self::LOGIN_LOCK_MS) * 1000 + random_int(0, 999);
+        // Stored without a TTL: the expiry time in the value decides when the lock expires.
+        if (apcu_add($key, $owner)) {
+            $this->loginLockOwner = $owner;
             return true;
         }
-        return !apcu_exists($this->loginLockKey());
+        $success = false;
+        $current = apcu_fetch($key, $success);
+        if (!$success) {
+            // The lock was cleared since apcu_add() failed, or APCu cannot store it.
+            if (apcu_add($key, $owner)) {
+                $this->loginLockOwner = $owner;
+                return true;
+            }
+            return !apcu_exists($key);
+        }
+        if (!is_int($current) || intdiv($current, 1000) > $now) {
+            return false;
+        }
+        if (apcu_cas($key, $current, $owner)) {
+            $this->loginLockOwner = $owner;
+            return true;
+        }
+        return false; // Another process took it over first.
     }
 
     /**
-     * Leaves the login lock to expire by itself, as {@see LoginLockInterface::releaseLoginLock()}
-     * permits.
+     * Releases the login lock if this process still holds it.
      *
-     * APCu cannot check that this process still holds the lock and delete it in one step. If
-     * the process paused between the two, the lock could expire and be taken by another
-     * process, whose lock it would then delete. After a successful login, the waiting processes
-     * use the stored token and do not need the lock. After a failed login, they take the lock
-     * once it expires, 3 to 4 seconds after it was taken.
+     * apcu_cas() replaces the lock's value with 0 only if it is still this process's value,
+     * so a lock that expired and was then taken by another process is left alone.
      */
     public function releaseLoginLock(): void
     {
-        // Nothing to do: the lock expires by itself.
+        if ($this->loginLockOwner === null) {
+            return;
+        }
+        apcu_cas($this->loginLockKey(), $this->loginLockOwner, 0);
+        $this->loginLockOwner = null;
     }
 
     private function loginLockKey(): string
