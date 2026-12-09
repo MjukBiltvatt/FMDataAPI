@@ -78,6 +78,9 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
     public function __construct(int $poolSize = 8, bool $loginLock = true)
     {
         parent::__construct(poolSize: $poolSize);
+        // PHP_INT_SIZE is the size of an int in bytes: 8 on 64-bit PHP, 4 on 32-bit PHP. The lock's
+        // value, its expiry time in milliseconds times 1000, needs about 51 bits, and apcu_cas()
+        // works only on ints, so 32-bit PHP logs in without the lock.
         $this->loginLock = $loginLock && PHP_INT_SIZE >= 8;
         if (!function_exists('apcu_enabled') || !apcu_enabled()) {
             throw new RuntimeException("APCu is required to use ApcuSessionCache.");
