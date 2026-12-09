@@ -756,7 +756,8 @@ class CommunicationProvider
 
     /**
      * Sends a REST API request to the FileMaker Data API, retrying once on session invalidation if
-     * the retryOnAccessTokenInvalidation property is enabled.
+     * the retryOnAccessTokenInvalidation property is enabled. If the retry used a token adopted
+     * from the session cache and that token is rejected too, it logs in afresh and retries once more.
      * @param array $params
      * @param bool $isAddToken
      * @param string $method
@@ -792,35 +793,55 @@ class CommunicationProvider
             return;
         }
 
-        // Token rejected by the server. Clear the cache before re-login so racing workers
-        // don't re-adopt the dead token, but only if it still holds the token that was
-        // rejected: another worker may already have stored a fresh one, which login() then
-        // adopts instead of logging in again. The check and the delete are not atomic, so a
-        // token stored in between can still be lost, at the cost of one extra login.
-        // Preserve the in-process scope across the re-login.
-        if ($this->sessionCache !== null && $this->sessionCache->get() === $this->accessToken) {
-            $this->sessionCache->delete();
-        }
         $resumeScope = $this->keepAuth;
-        $this->accessToken = null;
-        $this->keepAuth = false;
-        try {
-            $loginSucceeded = $this->login();
-        } catch (Exception $e) {
-            $this->resumeScopeAfterReauth = $resumeScope;
-            throw $this->chainWithFirstAttempt($e, $firstAttempt);
-        }
-        if (!$loginSucceeded) {
-            $this->resumeScopeAfterReauth = $resumeScope;
-            throw $this->chainWithFirstAttempt(new Exception("The second log-in attempt failed."), $firstAttempt);
-        }
+        $rejectedToken = $this->accessToken;
+        $mayRetryAdoptedToken = true;
+        while (true) {
+            // Token rejected by the server. Clear the cache before re-login so racing workers
+            // don't re-adopt the dead token, but only if it still holds the token that was
+            // rejected: another worker may already have stored a fresh one, which login() then
+            // adopts instead of logging in again. The check and the delete are not atomic, so a
+            // token stored in between can still be lost, at the cost of one extra login.
+            // Preserve the in-process scope across the re-login.
+            $cachedToken = $this->sessionCache?->get();
+            if ($this->sessionCache !== null && $cachedToken === $rejectedToken) {
+                $this->sessionCache->delete();
+                $cachedToken = null;
+            }
+            $this->accessToken = null;
+            $this->keepAuth = false;
+            try {
+                $loginSucceeded = $this->login();
+            } catch (Exception $e) {
+                $this->resumeScopeAfterReauth = $resumeScope;
+                throw $this->chainWithFirstAttempt($e, $firstAttempt);
+            }
+            if (!$loginSucceeded) {
+                $this->resumeScopeAfterReauth = $resumeScope;
+                throw $this->chainWithFirstAttempt(new Exception("The second log-in attempt failed."), $firstAttempt);
+            }
 
-        // The login was successful here — retry the original call
-        $this->keepAuth = $resumeScope;
-        try {
-            $this->callRestAPIWithoutRetry($params, $isAddToken, $method, $request, $addHeader, $isSystem, $directPath);
-        } catch (Exception $e) {
-            throw $this->chainWithFirstAttempt($e, $firstAttempt);
+            // The login was successful here — retry the original call
+            $this->keepAuth = $resumeScope;
+            $retryError = null;
+            try {
+                $this->callRestAPIWithoutRetry($params, $isAddToken, $method, $request, $addHeader, $isSystem, $directPath);
+            } catch (Exception $e) {
+                $retryError = $e;
+            }
+
+            // A token adopted from the cache may be dead too, e.g. after a server restart: then
+            // clear it and log in afresh, once. A token from a fresh login is not retried again.
+            $adoptedFromCache = $cachedToken !== null && $this->accessToken === $cachedToken;
+            if ($mayRetryAdoptedToken && $adoptedFromCache && $this->shouldRetryOnTokenError()) {
+                $mayRetryAdoptedToken = false;
+                $rejectedToken = $this->accessToken;
+                continue;
+            }
+            if ($retryError !== null) {
+                throw $this->chainWithFirstAttempt($retryError, $firstAttempt);
+            }
+            return;
         }
     }
 

@@ -336,6 +336,22 @@ class FMDataAPIUnitTest extends TestCase
             'The request must be retried with the cached token, without logging in again.');
     }
 
+    public function test_TokenRejectionReplacesDeadCachedToken()
+    {
+        // This process holds 'stale'; the cache holds 'fresh', which the server rejects too.
+        $cache = $this->makeMemorySessionCache();
+        $provider = $this->makeScriptedProvider($cache, [[952, ''], [952, ''], [0, 'new'], [0, '']]);
+        $cache->set('fresh');
+        $provider->accessToken = 'stale';
+
+        $provider->callRestAPI(['layouts' => null], true);
+
+        $this->assertEquals('new', $cache->get(), 'A rejected cached token must be replaced by a new login.');
+        $this->assertEquals([['GET', 'stale'], ['GET', 'fresh'], ['POST', null], ['GET', 'new']],
+            array_map(fn($call) => [$call['method'], $call['token']], $provider->calls),
+            'After the cached token is rejected too, the request must be retried after logging in again.');
+    }
+
     public function test_TokenRejectionClearsSameCachedToken()
     {
         $cache = $this->makeMemorySessionCache(840, 1);
