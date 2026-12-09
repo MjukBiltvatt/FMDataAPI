@@ -536,6 +536,29 @@ class FMDataAPIUnitTest extends TestCase
         $this->assertFalse($cache->loginLockHeld(), 'The login lock must be released after the login.');
     }
 
+    public function test_TokenRejectionReplacesDeadTokenReceivedWhileWaiting()
+    {
+        // The re-login waits for another process's login, and the token that process stores is
+        // rejected too, for example because FileMaker restarted while it was logging in.
+        $cache = $this->makeMemorySessionCache(840, 1);
+        $provider = $this->makeScriptedProvider($cache, [[952, ''], [952, ''], [0, 'new'], [0, '']]);
+        $provider->accessToken = 'stale';
+        $other = $this->makeOtherProcessCache($cache);
+        $other->acquireLoginLock();
+        $cache->before['get#3'] = function () use ($other) {
+            $other->set('fresh');
+            $other->releaseLoginLock();
+        };
+
+        $provider->callRestAPI(['layouts' => null], true);
+
+        $this->assertEquals('new', $cache->get(), 'A rejected token received while waiting must be replaced.');
+        $this->assertEquals([['GET', 'stale'], ['GET', 'fresh'], ['POST', null], ['GET', 'new']],
+            array_map(fn($call) => [$call['method'], $call['token']], $provider->calls),
+            'After the token received while waiting is rejected too, the request must be retried after logging in again.');
+        $this->assertFalse($cache->loginLockHeld(), 'No login lock must be left behind.');
+    }
+
     public function test_LoginWithoutLockAfterWaitTimesOut()
     {
         $cache = $this->makeMemorySessionCache(840, 1);
