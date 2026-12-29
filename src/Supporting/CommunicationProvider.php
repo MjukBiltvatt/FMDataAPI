@@ -250,8 +250,8 @@ class CommunicationProvider
      * Seconds to wait at most for another process that holds the login lock to store its token.
      * After that, this process logs in without the lock. Longer than the lock itself lasts (3 to
      * 4 seconds in ApcuSessionCache) plus one login, so that if the holder dies, one waiting
-     * process takes over the expired lock and logs in while the others wait for its token. Waiting costs little, as the holder's login takes about as
-     * long as this process's own would.
+     * process takes over the expired lock and logs in while the others wait for its token.
+     * Waiting costs little, as the holder's login takes about as long as this process's own would.
      * @ignore
      */
     protected float $loginLockWait = 6.0;
@@ -647,16 +647,15 @@ class CommunicationProvider
         $params = ["sessions" => null];
         $request = [];
         $request["fmDataSource"] = (!is_null($this->fmDataSource)) ? $this->fmDataSource : [];
-        $loginFailed = true;
+        $tokenStored = false;
         try {
             $this->callRestAPIWithoutRetry($params, false, "POST", $request, $headers); // Throw Exception
             $this->storeToProperties();
             if ($this->httpStatus == 200 && $this->errorCode == 0) {
                 $this->accessToken = $this->responseBody->response->token;
                 $this->loginUsedCachedToken = false;
-                $loginFailed = false;
                 if ($this->sessionCache !== null) {
-                    $this->sessionCache->set($this->accessToken);
+                    $tokenStored = $this->sessionCache->set($this->accessToken);
                 }
                 if ($this->resumeScopeAfterReauth) {
                     $this->keepAuth = true;
@@ -668,7 +667,7 @@ class CommunicationProvider
             $this->accessToken = null;
             throw $e;
         } finally {
-            $this->releaseLoginLock($loginFailed);
+            $this->releaseLoginLock(loginFailed: !$tokenStored);
         }
         return false;
     }
@@ -717,7 +716,7 @@ class CommunicationProvider
 
     /**
      * Releases the login lock of the session cache, if this process holds it.
-     * @param bool $loginFailed Whether the login failed, so that no token was stored.
+     * @param bool $loginFailed Whether the login failed, or its token could not be stored.
      * @ignore
      */
     private function releaseLoginLock(bool $loginFailed = false): void

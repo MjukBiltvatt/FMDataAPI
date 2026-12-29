@@ -46,15 +46,17 @@ interface LoginLockInterface
      *
      * Must not release a lock that expired and was then taken by another process. If the
      * cache cannot rule that out, it may leave the lock to expire by itself instead.
-     * Called by the library only after storing the new token, or after the login failed.
+     * Called by the library only after storing the new token, or after failing to get or
+     * store one.
      *
-     * When the login failed, the cache should let processes log in without the lock for a
-     * moment, about a second, by having {@see acquireLoginLock()} return true without
-     * taking it. Otherwise, while FileMaker rejects logins or cannot be reached, the
+     * When the login failed, or its token could not be stored, the cache should let processes
+     * log in without the lock for a moment, about a second, by having
+     * {@see acquireLoginLock()} return true without taking it, even if another process has
+     * taken the lock since. Otherwise, while FileMaker rejects logins or cannot be reached, the
      * waiting processes would each take the lock in turn and retry the failing login one
      * after another, so that requests fail only after seconds instead of at once.
      *
-     * @param bool $loginFailed Whether the login failed, so that no token was stored.
+     * @param bool $loginFailed Whether the login failed, or its token could not be stored.
      */
     public function releaseLoginLock(bool $loginFailed = false): void;
 }

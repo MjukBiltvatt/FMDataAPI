@@ -196,6 +196,9 @@ class FMDataAPIUnitTest extends TestCase
             /** @var list<bool> The $loginFailed argument of each call of releaseLoginLock(). */
             public array $releases = [];
 
+            /** Whether set() rejects tokens, as when the cache is full. */
+            public bool $rejectsTokens = false;
+
             private ?string $lockOwner = null;
 
             private function runBefore(string $method): void
@@ -214,7 +217,11 @@ class FMDataAPIUnitTest extends TestCase
 
             public function set(string $value): bool
             {
+                $this->runBefore('set');
                 $this->lockedWhenSet[] = $this->loginLockHeld();
+                if ($this->rejectsTokens) {
+                    return false;
+                }
                 $this->store[$this->key] = $value;
                 return true;
             }
@@ -672,6 +679,27 @@ class FMDataAPIUnitTest extends TestCase
         $this->assertNull($cache->get(), 'No token must be stored.');
         $this->assertFalse($cache->loginLockHeld(), 'The login lock must be released after a failed login.');
         $this->assertEquals([true], $cache->releases, 'The lock must be released as after a failed login.');
+    }
+
+    public function test_LoginReleasesLockAsFailedWhenTokenCannotBeStored()
+    {
+        // Otherwise the waiting processes would log in one after another, each finding no token.
+        $cache = $this->makeMemorySessionCache(840, 1);
+        $cache->rejectsTokens = true;
+        $this->assertTrue($this->makeScriptedProvider($cache, [[0, 'new']])->login(),
+            'The login must succeed even if the cache rejects its token.');
+        $this->assertEquals([true], $cache->releases, 'The lock must be released as after a failed login.');
+
+        $cache = $this->makeMemorySessionCache(840, 1);
+        $cache->before['set#1'] = fn() => throw new \RuntimeException('Cache unavailable');
+        try {
+            $this->makeScriptedProvider($cache, [[0, 'new']])->login();
+            $this->fail('A failed cache write must throw an exception.');
+        } catch (\RuntimeException $e) {
+            $this->assertEquals('Cache unavailable', $e->getMessage(), 'The cache error must be thrown.');
+        }
+        $this->assertEquals([true], $cache->releases,
+            'The lock must be released as after a failed login when storing the token throws.');
     }
 
     /**
