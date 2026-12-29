@@ -31,6 +31,10 @@ jobs:
         with:
           php-version: ${{ matrix.php-version }}
 
+      - name: Check that APCu is enabled, as its tests are skipped otherwise
+        if: runner.os == 'Linux'
+        run: php -r 'exit((int)!apcu_enabled());'
+
       - name: Prepare environment
         run: composer update
 
