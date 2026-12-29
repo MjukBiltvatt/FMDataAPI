@@ -781,16 +781,32 @@ class FMDataAPIUnitTest extends TestCase
             $key = uniqid('fmdataapi_test_', true);
             $cache = $this->makeApcuSessionCache($key);
             $other = $this->makeApcuSessionCache($key);
-            $third = $this->makeApcuSessionCache($key);
 
             $cache->acquireLoginLock();
             $this->expireApcuLoginLock($cache, $key);
             $other->acquireLoginLock();
+            $lock = apcu_fetch("{$key}_login_lock");
             $cache->releaseLoginLock($loginFailed); // after its lock expired and was taken over
 
-            $this->assertFalse($third->acquireLoginLock(),
+            $this->assertSame($lock, apcu_fetch("{$key}_login_lock"),
                 'The lock of the process that took it over must be left alone, whether or not the login failed.');
         }
+    }
+
+    public function test_ApcuLoginLockLetsAllLogInAfterSlowLoginFails()
+    {
+        $key = uniqid('fmdataapi_test_', true);
+        $cache = $this->makeApcuSessionCache($key);
+        $other = $this->makeApcuSessionCache($key);
+        $third = $this->makeApcuSessionCache($key);
+
+        $cache->acquireLoginLock();
+        $this->expireApcuLoginLock($cache, $key);
+        $other->acquireLoginLock(); // as the first login takes longer than the lock lasts
+        $cache->releaseLoginLock(loginFailed: true);
+
+        $this->assertTrue($third->acquireLoginLock(),
+            'After a failed login, a process must log in at once even if another one has taken over the lock.');
     }
 
     public function test_ApcuLoginLockLetsAllLogInAfterFailedLogin()
@@ -818,7 +834,8 @@ class FMDataAPIUnitTest extends TestCase
         $cache->acquireLoginLock();
         $cache->releaseLoginLock(loginFailed: true);
         // Make the failed-login marker look as if it expired a moment ago.
-        apcu_store("{$key}_login_lock", -((int)floor(microtime(true) * 1000) - 1), 840);
+        $this->assertTrue(apcu_exists("{$key}_login_failed"), 'A failed login must leave a marker.');
+        apcu_store("{$key}_login_failed", (int)floor(microtime(true) * 1000) - 1, 840);
 
         $this->assertTrue($other->acquireLoginLock(), 'Once the marker expires, the lock must be taken.');
         $this->assertFalse($third->acquireLoginLock(), 'Once the marker expires, only one process must hold the lock.');
@@ -828,7 +845,8 @@ class FMDataAPIUnitTest extends TestCase
     {
         $cache = $this->makeApcuSessionCache(uniqid('fmdataapi_test_', true));
         $first = $this->makeScriptedProvider($cache, [[0, 'first']]);
-        apcu_delete([$cache->currentKey(), "{$cache->currentKey()}_login_lock"]); // left by earlier runs
+        $key = $cache->currentKey();
+        apcu_delete([$key, "{$key}_login_lock", "{$key}_login_failed"]); // left by earlier runs
         $this->assertTrue($first->login(), 'The first login must succeed.');
         $cache->delete(); // FileMaker rejected the token soon after the login
 

@@ -30,10 +30,11 @@ use RuntimeException;
  * log in while the others in the slot wait for the token it stores, so a burst of
  * requests on a cold cache creates one session per slot. See {@see LoginLockInterface}.
  * The lock lasts 3 seconds unless released sooner, and can be turned off with the
- * $loginLock constructor parameter. When a login fails, the lock is released with a
- * marker that lets processes log in without it for 1 second, so that while FileMaker
- * rejects logins or cannot be reached, requests fail at once instead of retrying the
- * failing login one after another. The lock's value holds its owner and its expiry
+ * $loginLock constructor parameter. When a login fails, or its token cannot be stored,
+ * a marker lets processes log in without the lock for 1 second, so that while FileMaker
+ * rejects logins or cannot be reached, requests don't retry the failing login one after
+ * another. The marker has an entry of its own, so that it is also set when the login took
+ * so long that another process has taken over the lock. The lock's value holds its owner and its expiry
  * time, so apcu_cas() can release it, or take it over once it has expired, only while
  * it still holds the value expected. It expires by the clock rather than by an APCu
  * TTL, so that apc.use_request_time does not affect it. Its APCu entry has the tokens'
@@ -67,9 +68,7 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
 
     /**
      * Value of the login lock while this process holds it: the lock's expiry time in
-     * milliseconds times 1000, plus a random number below 1000. A released lock holds 0,
-     * and one released after a failed login holds minus the time in milliseconds until
-     * which processes log in without it.
+     * milliseconds times 1000, plus a random number below 1000. A released lock holds 0.
      */
     private int|null $loginLockOwner = null;
 
@@ -155,6 +154,11 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
         }
         $key = $this->loginLockKey();
         $now = (int)floor(microtime(true) * 1000);
+        if ((int)apcu_fetch($this->loginFailedKey()) > $now) {
+            // A login failed a moment ago: log in without the lock until the marker expires,
+            // so that requests don't retry the failing login one after another.
+            return true;
+        }
         $owner = ($now + self::LOGIN_LOCK_MS) * 1000 + random_int(0, 999);
         // The expiry time in the value decides when the lock expires. The tokens' TTL only
         // removes the entry once the key is no longer used; apcu_add() then creates it again.
@@ -175,13 +179,7 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
         if (!is_int($current)) {
             return false;
         }
-        if ($current < 0) {
-            // A login failed a moment ago: log in without the lock until the marker expires,
-            // so that requests fail at once instead of retrying the failing login in turn.
-            if (-$current > $now) {
-                return true;
-            }
-        } elseif (intdiv($current, 1000) > $now) {
+        if (intdiv($current, 1000) > $now) {
             return false;
         }
         if (apcu_cas($key, $current, $owner)) {
@@ -195,24 +193,32 @@ class ApcuSessionCache extends AbstractSessionCache implements LoginLockInterfac
      * Releases the login lock if this process still holds it.
      *
      * apcu_cas() replaces the lock's value only if it is still this process's value, so a
-     * lock that expired and was then taken by another process is left alone. The new
-     * value is 0, or after a failed login a marker that lets processes log in without the
-     * lock for a moment.
+     * lock that expired and was then taken by another process is left alone. After a
+     * failed login, a marker first lets processes log in without the lock for a moment,
+     * whether or not this process still holds the lock.
      *
-     * @param bool $loginFailed Whether the login failed, so that no token was stored.
+     * @param bool $loginFailed Whether the login failed, or its token could not be stored.
      */
     public function releaseLoginLock(bool $loginFailed = false): void
     {
+        if ($loginFailed && $this->loginLock) {
+            $until = (int)floor(microtime(true) * 1000) + self::LOGIN_FAILED_MS;
+            apcu_store($this->loginFailedKey(), $until, $this->ttl);
+        }
         if ($this->loginLockOwner === null) {
             return;
         }
-        $released = $loginFailed ? -((int)floor(microtime(true) * 1000) + self::LOGIN_FAILED_MS) : 0;
-        apcu_cas($this->loginLockKey(), $this->loginLockOwner, $released);
+        apcu_cas($this->loginLockKey(), $this->loginLockOwner, 0);
         $this->loginLockOwner = null;
     }
 
     private function loginLockKey(): string
     {
         return "{$this->key}_login_lock";
+    }
+
+    private function loginFailedKey(): string
+    {
+        return "{$this->key}_login_failed";
     }
 }
