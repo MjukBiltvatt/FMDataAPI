@@ -24,7 +24,7 @@ class FMDataAPI
 {
     /* Document generating:
      * - Install PHP Documentor, and enter the command below.
-     * php ../phpDocumentor.phar run -f ./src/FMDataAPI.php -f ./src/Supporting/CommunicationProvider.php -f ./src/Supporting/FileMakerLayout.php -f ./src/Supporting/FileMakerRelation.php -f ./src/SessionCache/AbstractSessionCache.php -f ./src/SessionCache/ApcuSessionCache.php -f ./src/SessionCache/SessionCacheInterface.php  -t ../INTER-Mediator_Documents/FMDataAPI
+     * php ../phpDocumentor.phar run -f ./src/FMDataAPI.php -f ./src/Supporting/CommunicationProvider.php -f ./src/Supporting/FileMakerLayout.php -f ./src/Supporting/FileMakerRelation.php -f ./src/SessionCache/AbstractSessionCache.php -f ./src/SessionCache/ApcuSessionCache.php -f ./src/SessionCache/SessionCacheInterface.php -f ./src/SessionCache/LoginLockInterface.php  -t ../INTER-Mediator_Documents/FMDataAPI
      */
 
     /**
@@ -64,6 +64,9 @@ class FMDataAPI
      * per communication scope when using startCommunication() / endCommunication().
      * If specified, session tokens are persisted and reused across requests via
      * startCommunication() / endCommunication(), avoiding redundant logins against the FileMaker Server.
+     * Tokens can be kept in a pool of sessions so that requests from different PHP processes can run their
+     * database work in FileMaker in parallel; see {@see SessionCache\AbstractSessionCache} for the pool size,
+     * which defaults to a single shared session, and the servers where a larger pool helps.
      * When a session cache is specified, {@see self::setRetryOnAccessTokenInvalidation()} is
      * automatically set to true, ensuring the library re-authenticates and retries the request if
      * the cached token has expired on the FileMaker Server.
