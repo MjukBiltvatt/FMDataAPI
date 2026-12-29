@@ -170,11 +170,12 @@ class FMDataAPIUnitTest extends TestCase
     }
 
     /**
-     * An in-memory session cache, so the library's use of the cache can be tested without APCu.
+     * An in-memory session cache, so the pooling in AbstractSessionCache can be tested without APCu.
+     * @param int ...$args Constructor arguments for AbstractSessionCache: TTL, pool size.
      */
-    private function makeMemorySessionCache()
+    private function makeMemorySessionCache(int ...$args)
     {
-        return new class extends SessionCache\AbstractSessionCache {
+        return new class(...$args) extends SessionCache\AbstractSessionCache {
             /** @var array<string, string> */
             private array $store = [];
 
@@ -195,7 +196,125 @@ class FMDataAPIUnitTest extends TestCase
                 unset($this->store[$this->key]);
                 return $existed;
             }
+
+            public function currentKey(): string
+            {
+                return $this->key;
+            }
+
+            /** Use the same store as $other, as PHP processes share one APCu cache. */
+            public function shareStoreWith(self $other): void
+            {
+                $this->store = &$other->store;
+            }
         };
+    }
+
+    /** Returns the pool slot that the given cache uses. */
+    private function slotOf(SessionCache\AbstractSessionCache $cache): ?int
+    {
+        return (new \ReflectionProperty(SessionCache\AbstractSessionCache::class, 'slot'))->getValue($cache);
+    }
+
+    public function test_SessionCacheSingleSessionKeepsKey()
+    {
+        $cache = $this->makeMemorySessionCache(840, 1);
+        $cache->setKey('fm_token_abc');
+        $this->assertEquals('fm_token_abc', $cache->currentKey(),
+            'A pool size of 1 must keep the key from the library unchanged.');
+    }
+
+    public function test_SessionCachePoolAddsSlotToKey()
+    {
+        $cache = $this->makeMemorySessionCache(840, 4);
+        $cache->setKey('fm_token_abc');
+        $this->assertContains($this->slotOf($cache), [0, 1, 2, 3], 'The slot must be within the pool.');
+        $this->assertEquals('fm_token_abc_' . $this->slotOf($cache), $cache->currentKey(),
+            'A pool must add the slot of this PHP process to the key.');
+    }
+
+    public function test_SessionCachePoolSpreadsProcessesOverAllSlots()
+    {
+        $slotForProcess = new \ReflectionMethod(SessionCache\AbstractSessionCache::class, 'slotForProcess');
+        // Eight processes with neighbouring process IDs, which are multiples of 4 on Windows.
+        foreach (['Linux' => range(4120, 4127), 'Windows' => range(4120, 4148, 4)] as $osFamily => $pids) {
+            foreach ([4, 8] as $poolSize) {
+                $slots = array_map(fn($pid) => $slotForProcess->invoke(null, $pid, $poolSize, $osFamily), $pids);
+                $this->assertEquals(array_fill(0, $poolSize, 8 / $poolSize), array_count_values($slots),
+                    "The processes must be spread evenly over a pool of $poolSize on $osFamily.");
+            }
+        }
+    }
+
+    public function test_SessionCachePoolWorksWithoutGetmypid()
+    {
+        // disable_functions can only be set when PHP starts, so this needs a PHP process of its own.
+        // It runs without php.ini (-n), so that local settings can't affect the output.
+        $src = var_export(dirname(__DIR__) . '/src/SessionCache/', true);
+        $code = "require $src . 'SessionCacheInterface.php'; require $src . 'AbstractSessionCache.php';"
+            . ' $cache = new class(840, 4) extends ' . SessionCache\AbstractSessionCache::class . ' {'
+            . ' public function get(): ?string { return $this->key; }'
+            . ' public function set(string $value): bool { return true; }'
+            . ' public function delete(): bool { return true; } };'
+            . " \$cache->setKey('key'); echo function_exists('getmypid') ? 'enabled ' : 'disabled ', \$cache->get();";
+        $process = proc_open([PHP_BINARY, '-n', '-d', 'disable_functions=getmypid', '-r', $code],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->assertIsResource($process, 'PHP must start.');
+        $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+        proc_close($process);
+
+        $this->assertMatchesRegularExpression('/disabled key_[0-3]$/', trim($output),
+            'Without getmypid(), the cache must still pick a slot within the pool.');
+    }
+
+    public function test_SessionCacheDefaultPoolSize()
+    {
+        $cache = $this->makeMemorySessionCache();
+        $cache->setKey('fm_token_abc');
+        $this->assertEquals('fm_token_abc', $cache->currentKey(),
+            'The default pool size must be 1, a single shared session with the key from the library.');
+    }
+
+    public function test_SessionCachePoolKeepsTokensPerSlot()
+    {
+        // Three caches on one store, standing in for PHP processes: $mine and $sameSlot
+        // in this process's slot, $otherSlot in the next one.
+        $mine = $this->makeMemorySessionCache(840, 8);
+        $sameSlot = $this->makeMemorySessionCache(840, 8);
+        $otherSlot = $this->makeMemorySessionCache(840, 8);
+        $sameSlot->shareStoreWith($mine);
+        $otherSlot->shareStoreWith($mine);
+        (new \ReflectionProperty(SessionCache\AbstractSessionCache::class, 'slot'))
+            ->setValue($otherSlot, ($this->slotOf($mine) + 1) % 8);
+        foreach ([$mine, $sameSlot, $otherSlot] as $cache) {
+            $cache->setKey('fm_token_abc');
+        }
+        $this->assertNotEquals($mine->currentKey(), $otherSlot->currentKey(),
+            'Different slots must use different keys.');
+
+        $this->assertTrue($mine->set('token1'), 'Storing a token must succeed.');
+        $this->assertTrue($otherSlot->set('token2'), 'Storing a token must succeed.');
+        $this->assertEquals('token1', $sameSlot->get(), 'Processes in the same slot must share its token.');
+        $this->assertEquals('token1', $mine->get(), 'Each slot must return its own token.');
+        $this->assertEquals('token2', $otherSlot->get(), 'Each slot must return its own token.');
+
+        $this->assertTrue($mine->delete(), 'Deleting a stored token must succeed.');
+        $this->assertNull($mine->get(), 'A deleted token must not be returned.');
+        $this->assertEquals('token2', $otherSlot->get(), 'Deleting one slot\'s token must leave other slots intact.');
+    }
+
+    public function test_SessionCacheRejectsInvalidPoolSize()
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->makeMemorySessionCache(840, 0);
+    }
+
+    public function test_SessionCacheKeyIsSetByLibrary()
+    {
+        $cache = $this->makeMemorySessionCache(840, 8);
+        new FMDataAPI("TestDB", "web", null, "localhost", 443, "https", null, true, $cache);
+        $this->assertMatchesRegularExpression('/^fm_token_[0-9a-f]{64}_' . $this->slotOf($cache) . '$/',
+            $cache->currentKey(), 'The library must set a key that includes the slot of this PHP process.');
     }
 
     /**
@@ -244,7 +363,7 @@ class FMDataAPIUnitTest extends TestCase
     public function test_TokenRejectionKeepsNewerCachedToken()
     {
         // This process holds 'stale'; another worker has since stored 'fresh' in the cache.
-        $cache = $this->makeMemorySessionCache();
+        $cache = $this->makeMemorySessionCache(840, 1);
         $provider = $this->makeScriptedProvider($cache, [[952, ''], [0, '']]);
         $cache->set('fresh');
         $provider->accessToken = 'stale';
@@ -333,7 +452,7 @@ class FMDataAPIUnitTest extends TestCase
 
     public function test_TokenRejectionClearsSameCachedToken()
     {
-        $cache = $this->makeMemorySessionCache();
+        $cache = $this->makeMemorySessionCache(840, 1);
         $provider = $this->makeScriptedProvider($cache, [[952, ''], [0, 'new'], [0, '']]);
         $cache->set('stale');
         $provider->accessToken = 'stale';
