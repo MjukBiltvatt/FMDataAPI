@@ -210,6 +210,12 @@ class FMDataAPIUnitTest extends TestCase
         };
     }
 
+    /** Returns the pool slot that the given cache uses. */
+    private function slotOf(SessionCache\AbstractSessionCache $cache): ?int
+    {
+        return (new \ReflectionProperty(SessionCache\AbstractSessionCache::class, 'slot'))->getValue($cache);
+    }
+
     public function test_SessionCacheSingleSessionKeepsKey()
     {
         $cache = $this->makeMemorySessionCache(840, 1);
@@ -222,8 +228,22 @@ class FMDataAPIUnitTest extends TestCase
     {
         $cache = $this->makeMemorySessionCache(840, 4);
         $cache->setKey('fm_token_abc');
-        $this->assertEquals('fm_token_abc_' . (getmypid() % 4), $cache->currentKey(),
+        $this->assertContains($this->slotOf($cache), [0, 1, 2, 3], 'The slot must be within the pool.');
+        $this->assertEquals('fm_token_abc_' . $this->slotOf($cache), $cache->currentKey(),
             'A pool must add the slot of this PHP process to the key.');
+    }
+
+    public function test_SessionCachePoolSpreadsProcessesOverAllSlots()
+    {
+        $slotForProcess = new \ReflectionMethod(SessionCache\AbstractSessionCache::class, 'slotForProcess');
+        // Eight processes with neighbouring process IDs, which are multiples of 4 on Windows.
+        foreach (['Linux' => range(4120, 4127), 'Windows' => range(4120, 4148, 4)] as $osFamily => $pids) {
+            foreach ([4, 8] as $poolSize) {
+                $slots = array_map(fn($pid) => $slotForProcess->invoke(null, $pid, $poolSize, $osFamily), $pids);
+                $this->assertEquals(array_fill(0, $poolSize, 8 / $poolSize), array_count_values($slots),
+                    "The processes must be spread evenly over a pool of $poolSize on $osFamily.");
+            }
+        }
     }
 
     public function test_SessionCachePoolWorksWithoutGetmypid()
@@ -265,7 +285,7 @@ class FMDataAPIUnitTest extends TestCase
         $sameSlot->shareStoreWith($mine);
         $otherSlot->shareStoreWith($mine);
         (new \ReflectionProperty(SessionCache\AbstractSessionCache::class, 'slot'))
-            ->setValue($otherSlot, (getmypid() + 1) % 8);
+            ->setValue($otherSlot, ($this->slotOf($mine) + 1) % 8);
         foreach ([$mine, $sameSlot, $otherSlot] as $cache) {
             $cache->setKey('fm_token_abc');
         }
@@ -293,7 +313,7 @@ class FMDataAPIUnitTest extends TestCase
     {
         $cache = $this->makeMemorySessionCache(840, 8);
         new FMDataAPI("TestDB", "web", null, "localhost", 443, "https", null, true, $cache);
-        $this->assertMatchesRegularExpression('/^fm_token_[0-9a-f]{64}_' . (getmypid() % 8) . '$/',
+        $this->assertMatchesRegularExpression('/^fm_token_[0-9a-f]{64}_' . $this->slotOf($cache) . '$/',
             $cache->currentKey(), 'The library must set a key that includes the slot of this PHP process.');
     }
 

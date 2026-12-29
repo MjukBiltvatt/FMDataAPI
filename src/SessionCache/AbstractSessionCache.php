@@ -19,10 +19,9 @@ use InvalidArgumentException;
  * process shared a single cached token, requests with slow finds would wait for
  * each other, however many PHP processes are running. To avoid that, the cache
  * can keep a pool of slots, each holding one shared session: each PHP process
- * uses the slot given by its process ID modulo the pool size, so requests in
- * different slots can run their database work in parallel, and processes that
- * share a slot take turns on its session. The pool size defaults to 1, a
- * single shared session.
+ * uses the slot given by its process ID, so requests in different slots can run
+ * their database work in parallel, and processes that share a slot take turns
+ * on its session. The pool size defaults to 1, a single shared session.
  *
  * The pool spreads requests only across PHP processes, because each cache
  * object takes its slot from the process ID when it is constructed, and a
@@ -115,8 +114,22 @@ abstract class AbstractSessionCache implements SessionCacheInterface
             // PHP removes the functions listed in disable_functions, so calling a disabled
             // getmypid() would throw an Error.
             $pid = function_exists('getmypid') ? getmypid() : false;
-            $this->slot = $pid === false ? random_int(0, $poolSize - 1) : $pid % $poolSize;
+            $this->slot = $pid === false
+                ? random_int(0, $poolSize - 1)
+                : self::slotForProcess($pid, $poolSize, PHP_OS_FAMILY);
         }
+    }
+
+    /**
+     * Returns the pool slot for a process ID.
+     *
+     * Consecutive process IDs, as PHP-FPM workers often have, get different slots. Windows
+     * process IDs are multiples of 4, so they are divided by 4 first: otherwise a pool of 4
+     * would use only one slot, and a pool of 8 only two.
+     */
+    private static function slotForProcess(int $pid, int $poolSize, string $osFamily): int
+    {
+        return ($osFamily === 'Windows' ? intdiv($pid, 4) : $pid) % $poolSize;
     }
 
     final public function setKey(string $key): void
