@@ -226,6 +226,27 @@ class FMDataAPIUnitTest extends TestCase
             'A pool must add the slot of this PHP process to the key.');
     }
 
+    public function test_SessionCachePoolWorksWithoutGetmypid()
+    {
+        // disable_functions can only be set when PHP starts, so this needs a PHP process of its own.
+        // It runs without php.ini (-n), so that local settings can't affect the output.
+        $src = var_export(dirname(__DIR__) . '/src/SessionCache/', true);
+        $code = "require $src . 'SessionCacheInterface.php'; require $src . 'AbstractSessionCache.php';"
+            . ' $cache = new class(840, 4) extends ' . SessionCache\AbstractSessionCache::class . ' {'
+            . ' public function get(): ?string { return $this->key; }'
+            . ' public function set(string $value): bool { return true; }'
+            . ' public function delete(): bool { return true; } };'
+            . " \$cache->setKey('key'); echo function_exists('getmypid') ? 'enabled ' : 'disabled ', \$cache->get();";
+        $process = proc_open([PHP_BINARY, '-n', '-d', 'disable_functions=getmypid', '-r', $code],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $this->assertIsResource($process, 'PHP must start.');
+        $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+        proc_close($process);
+
+        $this->assertMatchesRegularExpression('/disabled key_[0-3]$/', trim($output),
+            'Without getmypid(), the cache must still pick a slot within the pool.');
+    }
+
     public function test_SessionCacheDefaultPoolSize()
     {
         $cache = $this->makeMemorySessionCache();

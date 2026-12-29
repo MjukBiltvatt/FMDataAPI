@@ -112,7 +112,9 @@ abstract class AbstractSessionCache implements SessionCacheInterface
         }
         $this->ttl = $defaultTtl;
         if ($poolSize > 1) {
-            $pid = getmypid();
+            // PHP removes the functions listed in disable_functions, so calling a disabled
+            // getmypid() would throw an Error.
+            $pid = function_exists('getmypid') ? getmypid() : false;
             $this->slot = $pid === false ? random_int(0, $poolSize - 1) : $pid % $poolSize;
         }
     }
